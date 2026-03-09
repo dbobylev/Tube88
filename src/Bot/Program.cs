@@ -2,7 +2,7 @@ using Bot;
 using Bot.Logging;
 using Bot.Persistence;
 using Bot.Telegram;
-using Npgsql;
+using Microsoft.EntityFrameworkCore;
 
 var settings = AppSettings.FromEnvironment();
 using var cancellation = new CancellationTokenSource();
@@ -12,12 +12,17 @@ Console.CancelKeyPress += (_, args) =>
     cancellation.Cancel();
 };
 
-await using var dataSource = new NpgsqlDataSourceBuilder(settings.PostgresConnectionString).Build();
-var migrationsDirectory = Path.Combine(AppContext.BaseDirectory, "Migrations");
-await MigrationRunner.ApplyAsync(dataSource, migrationsDirectory, cancellation.Token);
+var dbContextOptions = new DbContextOptionsBuilder<AppDbContext>()
+    .UseNpgsql(settings.PostgresConnectionString)
+    .Options;
 
-var sqlExecutor = new NpgsqlSqlExecutor(dataSource);
-var repository = new PostgresRequestRepository(sqlExecutor, new SystemClock());
+await using (var migrationContext = new AppDbContext(dbContextOptions))
+{
+    await migrationContext.Database.MigrateAsync(cancellation.Token);
+}
+
+var dbContextFactory = new AppDbContextRuntimeFactory(dbContextOptions);
+var repository = new PostgresRequestRepository(dbContextFactory, new SystemClock());
 
 using var httpClient = new HttpClient
 {

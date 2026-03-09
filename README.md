@@ -81,6 +81,21 @@ export POSTGRES_CONNECTION_STRING="Host=localhost;Port=5432;Database=youtubesumm
 dotnet run --project src/Bot/Bot.csproj
 ```
 
+При старте приложения EF Core автоматически применяет миграции (`Database.MigrateAsync()`).
+
+## EF Migrations
+Создать новую миграцию:
+
+```bash
+dotnet ef migrations add <MigrationName> --project src/Bot/Bot.csproj --output-dir Persistence/Migrations
+```
+
+Применить миграции вручную (если нужно отдельно от запуска бота):
+
+```bash
+dotnet ef database update --project src/Bot/Bot.csproj
+```
+
 ## Build and Test
 ```bash
 dotnet build YoutubeSummary.sln

@@ -1,15 +1,29 @@
 using Bot.Persistence;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 
 namespace Bot.Tests;
 
 public sealed class PostgresRequestRepositoryTests
 {
     [Fact]
-    public async Task CreatePendingRequestAsync_WritesRequestAndExpectedEvents()
+    public async Task CreatePendingRequestAsync_CreatesRequestAndExpectedEvents()
     {
-        var fakeExecutor = new FakeSqlExecutor();
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await using (var setupContext = new AppDbContext(options))
+        {
+            await setupContext.Database.EnsureCreatedAsync();
+        }
+
         var fixedNow = new DateTime(2026, 3, 9, 12, 0, 0, DateTimeKind.Utc);
-        var repository = new PostgresRequestRepository(fakeExecutor, new FakeClock(fixedNow));
+        var dbContextFactory = new TestDbContextFactory(options);
+        var repository = new PostgresRequestRepository(dbContextFactory, new FakeClock(fixedNow));
 
         var requestId = await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
@@ -18,44 +32,39 @@ public sealed class PostgresRequestRepositoryTests
             traceId: "trace-123",
             cancellationToken: CancellationToken.None);
 
-        Assert.NotEqual(Guid.Empty, requestId);
-        Assert.Equal(3, fakeExecutor.Statements.Count);
+        await using var verifyContext = new AppDbContext(options);
+        var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
+        var events = await verifyContext.RequestEvents
+            .Where(x => x.RequestId == requestId)
+            .OrderBy(x => x.CreatedAt)
+            .ThenBy(x => x.EventType)
+            .ToListAsync();
 
-        var requestInsert = fakeExecutor.Statements[0];
-        Assert.Contains("summary_requests", requestInsert.Sql, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal("Pending", requestInsert.Parameters["status"]);
-        Assert.Equal("trace-123", requestInsert.Parameters["trace_id"]);
-
-        var event1 = fakeExecutor.Statements[1];
-        var event2 = fakeExecutor.Statements[2];
-        Assert.Equal("RequestCreated", event1.Parameters["event_type"]);
-        Assert.Equal("WorkerQueued", event2.Parameters["event_type"]);
+        Assert.Equal("Pending", request.Status);
+        Assert.Equal("trace-123", request.TraceId);
+        Assert.Equal("dQw4w9WgXcQ", request.VideoId);
+        Assert.Equal(2, events.Count);
+        Assert.Contains(events, x => x.EventType == "RequestCreated");
+        Assert.Contains(events, x => x.EventType == "WorkerQueued");
     }
 
-    private sealed class FakeSqlExecutor : ISqlExecutor
+    private sealed class TestDbContextFactory : IDbContextFactory<AppDbContext>
     {
-        public List<SqlStatement> Statements { get; } = [];
+        private readonly DbContextOptions<AppDbContext> _options;
 
-        public async Task ExecuteInTransactionAsync(Func<ISqlSession, Task> action, CancellationToken cancellationToken)
+        public TestDbContextFactory(DbContextOptions<AppDbContext> options)
         {
-            var session = new FakeSqlSession(Statements);
-            await action(session);
-        }
-    }
-
-    private sealed class FakeSqlSession : ISqlSession
-    {
-        private readonly List<SqlStatement> _statements;
-
-        public FakeSqlSession(List<SqlStatement> statements)
-        {
-            _statements = statements;
+            _options = options;
         }
 
-        public Task<int> ExecuteAsync(SqlStatement statement, CancellationToken cancellationToken)
+        public AppDbContext CreateDbContext()
         {
-            _statements.Add(statement);
-            return Task.FromResult(1);
+            return new AppDbContext(_options);
+        }
+
+        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(CreateDbContext());
         }
     }
 
