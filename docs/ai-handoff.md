@@ -4,6 +4,7 @@
 
 ## 1. Objective
 Сгенерировать рабочий MVP сервиса YouTubeSummary на C# с Telegram-интеграцией, worker-пайплайном и PostgreSQL.
+Целевая среда деплоя: Ubuntu Server.
 
 ## 2. Must-Have Deliverables
 1. Solution со структурой проектов:
@@ -12,25 +13,30 @@
    - `src/Infrastructure`
    - `tests/*`
 2. Docker-конфигурация для локального запуска.
-3. Миграции БД.
-4. Минимальные unit/integration тесты.
-5. Обновленный `README` с инструкцией запуска.
+3. Deployment notes для Ubuntu Server.
+4. Миграции БД.
+5. Минимальные unit/integration тесты.
+6. Обновленный `README` с инструкцией запуска.
 
 ## 3. Coding Constraints
 1. Язык: C# (.NET LTS).
 2. Все внешние ключи и токены через env vars.
 3. Ошибки внешних API не должны падать без обработки.
-4. Логи должны содержать `requestId` и `videoId`.
+4. Логи должны содержать `traceId`, `requestId` и `videoId`.
 5. Весь асинхронный I/O через `async/await`.
+6. Контекст для обработки субтитров ограничен 256KB.
+7. Основной источник субтитров: auto-generated subtitles.
 
 ## 4. Interfaces to Implement
 1. `ISubtitleService`
    - `Task<string> GetTranscriptAsync(string videoUrl, CancellationToken ct)`
 2. `ISummaryService`
    - `Task<string> SummarizeAsync(string transcript, CancellationToken ct)`
-3. `IRequestRepository`
+3. `IModelAvailabilityService`
+   - `Task<bool> IsAvailableAsync(CancellationToken ct)`
+4. `IRequestRepository`
    - CRUD для `summary_requests`.
-4. `ITelegramNotifier`
+5. `ITelegramNotifier`
    - Отправка сообщений пользователю.
 
 ## 5. MVP Workflow Rules
@@ -38,19 +44,24 @@
    - статус `Failed`,
    - пользователю отправляется понятное сообщение.
 2. Если LLM недоступна:
-   - минимум 3 retry попытки,
-   - затем `Failed`.
+   - пользователю отправляется сообщение `Модель отключена, нужно подождать`,
+   - задача переводится в `WaitingModel`,
+   - задача остается в очереди до восстановления модели,
+   - повторная проверка модели идет по backoff-расписанию.
 3. Если задача успешно завершена:
-   - сохранить summary в БД,
+   - сохранить субтитры и summary в отдельной таблице контента в БД,
    - отправить ответ в Telegram.
 
 ## 6. Done Criteria For Generated Code
 1. `docker compose up` поднимает рабочее окружение.
 2. Можно отправить ссылку в Telegram и получить саммари.
-3. Тесты проходят локально.
-4. Логи позволяют проследить путь запроса от приема до ответа.
+3. При недоступной модели задача переходит в `WaitingModel`, а пользователь получает корректное уведомление.
+4. После восстановления модели задача автоматически дорабатывается.
+5. Тесты проходят локально.
+6. Логи позволяют проследить путь запроса от приема до ответа по `traceId`.
 
 ## 7. Open Decisions (Need User Input)
 1. Какой LLM провайдер используется на MVP.
 2. Предпочтительный Telegram режим: webhook или long polling.
 3. Ограничения по максимальной длине итогового саммари.
+4. Политика chunking для длинных транскриптов при лимите 256KB.
