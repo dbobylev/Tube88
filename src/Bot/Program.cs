@@ -3,6 +3,9 @@ using Bot.Logging;
 using Bot.Persistence;
 using Bot.Telegram;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Telegram.Bot;
 
 var settings = AppSettings.FromEnvironment();
 using var cancellation = new CancellationTokenSource();
@@ -12,26 +15,28 @@ Console.CancelKeyPress += (_, args) =>
     cancellation.Cancel();
 };
 
-var dbContextOptions = new DbContextOptionsBuilder<AppDbContext>()
-    .UseNpgsql(settings.PostgresConnectionString)
-    .Options;
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddSingleton(settings);
+builder.Services.AddDbContextFactory<AppDbContext>(options =>
+    options.UseNpgsql(settings.PostgresConnectionString));
+builder.Services.AddSingleton<ISystemClock, SystemClock>();
+builder.Services.AddSingleton<IRequestRepository, PostgresRequestRepository>();
+builder.Services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(settings.TelegramBotToken));
+builder.Services.AddSingleton<ITelegramSdkClient, TelegramBotSdkClient>();
+builder.Services.AddSingleton<TelegramBotGateway>();
+builder.Services.AddSingleton<ITelegramUpdateSource>(sp => sp.GetRequiredService<TelegramBotGateway>());
+builder.Services.AddSingleton<ITelegramNotifier>(sp => sp.GetRequiredService<TelegramBotGateway>());
+builder.Services.AddSingleton<TelegramBotRunner>();
 
-await using (var migrationContext = new AppDbContext(dbContextOptions))
+using var host = builder.Build();
+
+var dbContextFactory = host.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+await using (var migrationContext = await dbContextFactory.CreateDbContextAsync(cancellation.Token))
 {
     await migrationContext.Database.MigrateAsync(cancellation.Token);
 }
 
-var dbContextFactory = new AppDbContextRuntimeFactory(dbContextOptions);
-var repository = new PostgresRequestRepository(dbContextFactory, new SystemClock());
-
-using var httpClient = new HttpClient
-{
-    Timeout = TimeSpan.FromSeconds(settings.HttpTimeoutSeconds)
-};
-
-var telegramClient = new TelegramBotApiClient(httpClient, settings.TelegramBotToken);
-var runner = new TelegramBotRunner(telegramClient, repository, settings);
-
+var runner = host.Services.GetRequiredService<TelegramBotRunner>();
 JsonLog.Info("service_starting", new { settings.PollTimeoutSeconds, settings.PollErrorDelaySeconds });
 await runner.RunAsync(cancellation.Token);
 JsonLog.Info("service_stopped");

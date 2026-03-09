@@ -6,13 +6,19 @@ namespace Bot;
 
 public sealed class TelegramBotRunner
 {
-    private readonly TelegramBotApiClient _client;
+    private readonly ITelegramUpdateSource _updateSource;
+    private readonly ITelegramNotifier _notifier;
     private readonly IRequestRepository _repository;
     private readonly AppSettings _settings;
 
-    public TelegramBotRunner(TelegramBotApiClient client, IRequestRepository repository, AppSettings settings)
+    public TelegramBotRunner(
+        ITelegramUpdateSource updateSource,
+        ITelegramNotifier notifier,
+        IRequestRepository repository,
+        AppSettings settings)
     {
-        _client = client;
+        _updateSource = updateSource;
+        _notifier = notifier;
         _repository = repository;
         _settings = settings;
     }
@@ -25,18 +31,12 @@ public sealed class TelegramBotRunner
         {
             try
             {
-                var updates = await _client.GetUpdatesAsync(offset, _settings.PollTimeoutSeconds, cancellationToken);
+                var updates = await _updateSource.GetMessagesAsync(offset, _settings.PollTimeoutSeconds, cancellationToken);
 
                 foreach (var update in updates.OrderBy(u => u.UpdateId))
                 {
                     offset = update.UpdateId + 1;
-
-                    if (update.Message?.Text is null)
-                    {
-                        continue;
-                    }
-
-                    await HandleMessageAsync(update.Message, cancellationToken);
+                    await HandleMessageAsync(update, cancellationToken);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -51,7 +51,7 @@ public sealed class TelegramBotRunner
         }
     }
 
-    private async Task HandleMessageAsync(TelegramMessage message, CancellationToken cancellationToken)
+    private async Task HandleMessageAsync(TelegramInboundMessage message, CancellationToken cancellationToken)
     {
         var traceId = Guid.NewGuid().ToString("N");
         var text = message.Text?.Trim();
@@ -59,28 +59,28 @@ public sealed class TelegramBotRunner
         JsonLog.Info("message_received", new
         {
             traceId,
-            telegramUserId = message.From?.Id,
-            chatId = message.Chat.Id,
+            telegramUserId = message.FromUserId,
+            chatId = message.ChatId,
             text
         });
 
         if (string.IsNullOrWhiteSpace(text) || !YoutubeUrlParser.TryExtractVideoId(text, out var videoId))
         {
-            await _client.SendMessageAsync(
-                message.Chat.Id,
+            await _notifier.SendMessageAsync(
+                message.ChatId,
                 "Пожалуйста, пришлите корректную ссылку на YouTube-видео.",
                 cancellationToken);
 
             JsonLog.Info("invalid_youtube_url", new
             {
                 traceId,
-                telegramUserId = message.From?.Id,
+                telegramUserId = message.FromUserId,
                 rawText = text
             });
             return;
         }
 
-        var telegramUserId = message.From?.Id ?? message.Chat.Id;
+        var telegramUserId = message.FromUserId ?? message.ChatId;
         var requestId = await _repository.CreatePendingRequestAsync(
             telegramUserId,
             text,
@@ -96,8 +96,8 @@ public sealed class TelegramBotRunner
             telegramUserId
         });
 
-        await _client.SendMessageAsync(
-            message.Chat.Id,
+        await _notifier.SendMessageAsync(
+            message.ChatId,
             $"Задача принята. RequestId: {requestId}",
             cancellationToken);
     }
