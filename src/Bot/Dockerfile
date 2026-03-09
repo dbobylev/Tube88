@@ -6,7 +6,10 @@ COPY src/Bot/Bot.csproj src/Bot/
 RUN dotnet restore src/Bot/Bot.csproj
 
 COPY src/Bot/ src/Bot/
-RUN dotnet publish src/Bot/Bot.csproj -c Release -o /app/publish --no-restore
+# Guard against host build artifacts accidentally copied from the context.
+RUN rm -rf src/Bot/bin src/Bot/obj \
+    && dotnet restore src/Bot/Bot.csproj \
+    && dotnet publish src/Bot/Bot.csproj -c Release -o /app/publish --no-restore
 
 FROM mcr.microsoft.com/dotnet/runtime:9.0 AS runtime
 WORKDIR /app
