@@ -11,7 +11,7 @@ RUN rm -rf src/Bot/bin src/Bot/obj \
     && dotnet restore src/Bot/Bot.csproj \
     && dotnet publish src/Bot/Bot.csproj -c Release -o /app/publish --no-restore
 
-FROM mcr.microsoft.com/dotnet/runtime:9.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
 ENTRYPOINT ["dotnet", "Bot.dll"]
