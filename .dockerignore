@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+.git
+.gitignore
+.env
+.env.*
+!.env.example
