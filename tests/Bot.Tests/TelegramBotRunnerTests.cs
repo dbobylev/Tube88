@@ -1,5 +1,6 @@
 using Bot.Persistence;
 using Bot.Telegram;
+using Bot.Logging;
 
 namespace Bot.Tests;
 
@@ -15,6 +16,7 @@ public sealed class TelegramBotRunnerTests
             cts);
         var notifier = new TestNotifier();
         var repository = new TestRepository();
+        var traceLogger = new TestTraceLogger();
         var settings = new AppSettings
         {
             TelegramBotToken = "token",
@@ -24,7 +26,7 @@ public sealed class TelegramBotRunnerTests
             HttpTimeoutSeconds = 5
         };
 
-        var runner = new TelegramBotRunner(updateSource, notifier, repository, settings);
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings);
 
         await runner.RunAsync(cts.Token);
 
@@ -37,6 +39,7 @@ public sealed class TelegramBotRunnerTests
         Assert.Equal("https://youtu.be/dQw4w9WgXcQ", saved.VideoUrl);
         Assert.Equal("dQw4w9WgXcQ", saved.VideoId);
         Assert.False(string.IsNullOrWhiteSpace(saved.TraceId));
+        Assert.Contains(traceLogger.Entries, x => x.Message == "request_created");
     }
 
     [Fact]
@@ -49,6 +52,7 @@ public sealed class TelegramBotRunnerTests
             cts);
         var notifier = new TestNotifier();
         var repository = new TestRepository();
+        var traceLogger = new TestTraceLogger();
         var settings = new AppSettings
         {
             TelegramBotToken = "token",
@@ -58,13 +62,14 @@ public sealed class TelegramBotRunnerTests
             HttpTimeoutSeconds = 5
         };
 
-        var runner = new TelegramBotRunner(updateSource, notifier, repository, settings);
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings);
 
         await runner.RunAsync(cts.Token);
 
         Assert.Equal(0, repository.CreatePendingCalls);
         Assert.Single(notifier.Messages);
         Assert.Contains("корректную ссылку", notifier.Messages[0].Text, StringComparison.Ordinal);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "invalid_youtube_url");
     }
 
     private sealed class TestUpdateSource : ITelegramUpdateSource
@@ -117,4 +122,36 @@ public sealed class TelegramBotRunnerTests
     }
 
     private sealed record SavedRequest(long TelegramUserId, string VideoUrl, string VideoId, string TraceId);
+
+    private sealed class TestTraceLogger : ITraceLogger
+    {
+        public List<TraceEntry> Entries { get; } = [];
+
+        public Task InfoAsync(
+            string component,
+            string message,
+            string? traceId = null,
+            Guid? requestId = null,
+            object? details = null,
+            CancellationToken cancellationToken = default)
+        {
+            Entries.Add(new TraceEntry("INFO", component, message, traceId, requestId));
+            return Task.CompletedTask;
+        }
+
+        public Task ErrorAsync(
+            string component,
+            string message,
+            Exception exception,
+            string? traceId = null,
+            Guid? requestId = null,
+            object? details = null,
+            CancellationToken cancellationToken = default)
+        {
+            Entries.Add(new TraceEntry("ERROR", component, message, traceId, requestId));
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed record TraceEntry(string Level, string Component, string Message, string? TraceId, Guid? RequestId);
 }

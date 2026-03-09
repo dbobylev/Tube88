@@ -17,4 +17,5 @@ public sealed class SummaryRequestEntity
     public DateTime UpdatedAt { get; set; }
 
     public ICollection<RequestEventEntity> RequestEvents { get; set; } = new List<RequestEventEntity>();
+    public ICollection<TraceLogEntity> TraceLogs { get; set; } = new List<TraceLogEntity>();
 }

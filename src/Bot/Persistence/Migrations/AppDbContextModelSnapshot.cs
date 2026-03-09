@@ -131,6 +131,58 @@ namespace Bot.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Bot.Persistence.Entities.TraceLogEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Component")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("component");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("DetailsJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("details_json");
+
+                    b.Property<string>("Level")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("level");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("message");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<string>("TraceId")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("trace_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestId", "CreatedAt")
+                        .HasDatabaseName("idx_trace_logs_request_id_created_at");
+
+                    b.HasIndex("TraceId", "CreatedAt")
+                        .HasDatabaseName("idx_trace_logs_trace_id_created_at");
+
+                    b.ToTable("trace_logs", (string)null);
+                });
+
             modelBuilder.Entity("Bot.Persistence.Entities.RequestEventEntity", b =>
                 {
                     b.HasOne("Bot.Persistence.Entities.SummaryRequestEntity", "Request")
@@ -142,9 +194,21 @@ namespace Bot.Persistence.Migrations
                     b.Navigation("Request");
                 });
 
+            modelBuilder.Entity("Bot.Persistence.Entities.TraceLogEntity", b =>
+                {
+                    b.HasOne("Bot.Persistence.Entities.SummaryRequestEntity", "Request")
+                        .WithMany("TraceLogs")
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Request");
+                });
+
             modelBuilder.Entity("Bot.Persistence.Entities.SummaryRequestEntity", b =>
                 {
                     b.Navigation("RequestEvents");
+
+                    b.Navigation("TraceLogs");
                 });
 #pragma warning restore 612, 618
         }

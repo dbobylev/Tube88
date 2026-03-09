@@ -77,6 +77,10 @@
 6. `message` (text)
 7. `details_json` (jsonb, nullable)
 8. `created_at` (timestamp)
+9. Index `idx_trace_logs_trace_id_created_at` (`trace_id`, `created_at`)
+10. Index `idx_trace_logs_request_id_created_at` (`request_id`, `created_at`)
+
+`details_json` хранит `{ context, exception }`. Ошибка записи в `trace_logs` не должна прерывать основной flow (best-effort).
 
 ## 4. External Integrations
 1. Telegram Bot API.

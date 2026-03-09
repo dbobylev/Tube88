@@ -21,6 +21,7 @@ builder.Services.AddDbContextFactory<AppDbContext>(options =>
     options.UseNpgsql(settings.PostgresConnectionString));
 builder.Services.AddSingleton<ISystemClock, SystemClock>();
 builder.Services.AddSingleton<IRequestRepository, PostgresRequestRepository>();
+builder.Services.AddSingleton<ITraceLogger, TraceLogger>();
 builder.Services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(settings.TelegramBotToken));
 builder.Services.AddSingleton<ITelegramSdkClient, TelegramBotSdkClient>();
 builder.Services.AddSingleton<TelegramBotGateway>();
@@ -37,6 +38,17 @@ await using (var migrationContext = await dbContextFactory.CreateDbContextAsync(
 }
 
 var runner = host.Services.GetRequiredService<TelegramBotRunner>();
-JsonLog.Info("service_starting", new { settings.PollTimeoutSeconds, settings.PollErrorDelaySeconds });
+var traceLogger = host.Services.GetRequiredService<ITraceLogger>();
+var serviceTraceId = Guid.NewGuid().ToString("N");
+await traceLogger.InfoAsync(
+    component: "bot.program",
+    message: "service_starting",
+    traceId: serviceTraceId,
+    details: new { settings.PollTimeoutSeconds, settings.PollErrorDelaySeconds },
+    cancellationToken: CancellationToken.None);
 await runner.RunAsync(cancellation.Token);
-JsonLog.Info("service_stopped");
+await traceLogger.InfoAsync(
+    component: "bot.program",
+    message: "service_stopped",
+    traceId: serviceTraceId,
+    cancellationToken: CancellationToken.None);

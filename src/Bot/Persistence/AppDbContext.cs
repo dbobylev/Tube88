@@ -7,6 +7,7 @@ public sealed class AppDbContext : DbContext
 {
     public DbSet<SummaryRequestEntity> SummaryRequests => Set<SummaryRequestEntity>();
     public DbSet<RequestEventEntity> RequestEvents => Set<RequestEventEntity>();
+    public DbSet<TraceLogEntity> TraceLogs => Set<TraceLogEntity>();
 
     public AppDbContext(DbContextOptions<AppDbContext> options)
         : base(options)
@@ -64,6 +65,33 @@ public sealed class AppDbContext : DbContext
                 .WithMany(x => x.RequestEvents)
                 .HasForeignKey(x => x.RequestId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TraceLogEntity>(entity =>
+        {
+            entity.ToTable("trace_logs");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.TraceId).HasColumnName("trace_id").IsRequired();
+            entity.Property(x => x.RequestId).HasColumnName("request_id");
+            entity.Property(x => x.Level).HasColumnName("level").IsRequired();
+            entity.Property(x => x.Component).HasColumnName("component").IsRequired();
+            entity.Property(x => x.Message).HasColumnName("message").IsRequired();
+            entity.Property(x => x.DetailsJson).HasColumnName("details_json").HasColumnType("jsonb");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+            entity.HasIndex(x => new { x.TraceId, x.CreatedAt })
+                .HasDatabaseName("idx_trace_logs_trace_id_created_at");
+
+            entity.HasIndex(x => new { x.RequestId, x.CreatedAt })
+                .HasDatabaseName("idx_trace_logs_request_id_created_at");
+
+            entity.HasOne(x => x.Request)
+                .WithMany(x => x.TraceLogs)
+                .HasForeignKey(x => x.RequestId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

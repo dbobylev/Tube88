@@ -6,20 +6,25 @@ namespace Bot;
 
 public sealed class TelegramBotRunner
 {
+    private const string Component = "bot.telegram_runner";
+
     private readonly ITelegramUpdateSource _updateSource;
     private readonly ITelegramNotifier _notifier;
     private readonly IRequestRepository _repository;
+    private readonly ITraceLogger _traceLogger;
     private readonly AppSettings _settings;
 
     public TelegramBotRunner(
         ITelegramUpdateSource updateSource,
         ITelegramNotifier notifier,
         IRequestRepository repository,
+        ITraceLogger traceLogger,
         AppSettings settings)
     {
         _updateSource = updateSource;
         _notifier = notifier;
         _repository = repository;
+        _traceLogger = traceLogger;
         _settings = settings;
     }
 
@@ -45,7 +50,12 @@ public sealed class TelegramBotRunner
             }
             catch (Exception ex)
             {
-                JsonLog.Error("polling_error", ex);
+                await _traceLogger.ErrorAsync(
+                    component: Component,
+                    message: "polling_error",
+                    exception: ex,
+                    details: new { offset },
+                    cancellationToken: cancellationToken);
                 await Task.Delay(TimeSpan.FromSeconds(_settings.PollErrorDelaySeconds), cancellationToken);
             }
         }
@@ -56,13 +66,17 @@ public sealed class TelegramBotRunner
         var traceId = Guid.NewGuid().ToString("N");
         var text = message.Text?.Trim();
 
-        JsonLog.Info("message_received", new
-        {
-            traceId,
-            telegramUserId = message.FromUserId,
-            chatId = message.ChatId,
-            text
-        });
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "message_received",
+            traceId: traceId,
+            details: new
+            {
+                telegramUserId = message.FromUserId,
+                chatId = message.ChatId,
+                text
+            },
+            cancellationToken: cancellationToken);
 
         if (string.IsNullOrWhiteSpace(text) || !YoutubeUrlParser.TryExtractVideoId(text, out var videoId))
         {
@@ -71,12 +85,16 @@ public sealed class TelegramBotRunner
                 "Пожалуйста, пришлите корректную ссылку на YouTube-видео.",
                 cancellationToken);
 
-            JsonLog.Info("invalid_youtube_url", new
-            {
-                traceId,
-                telegramUserId = message.FromUserId,
-                rawText = text
-            });
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "invalid_youtube_url",
+                traceId: traceId,
+                details: new
+                {
+                    telegramUserId = message.FromUserId,
+                    rawText = text
+                },
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -88,13 +106,17 @@ public sealed class TelegramBotRunner
             traceId,
             cancellationToken);
 
-        JsonLog.Info("request_created", new
-        {
-            traceId,
-            requestId,
-            videoId,
-            telegramUserId
-        });
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "request_created",
+            traceId: traceId,
+            requestId: requestId,
+            details: new
+            {
+                videoId,
+                telegramUserId
+            },
+            cancellationToken: cancellationToken);
 
         await _notifier.SendMessageAsync(
             message.ChatId,
