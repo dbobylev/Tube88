@@ -40,3 +40,58 @@
 - [Implementation Plan](docs/plan.md)
 - [AI Handoff](docs/ai-handoff.md)
 - [State Machine](docs/state-machine.md)
+
+## Module 1: Telegram Intake + DB Request
+Реализован первый модуль:
+1. Telegram long polling (`src/Bot`).
+2. Валидация YouTube URL и извлечение `video_id`.
+3. Создание записи в `summary_requests` со статусом `Pending`.
+4. Запись событий `RequestCreated` и `WorkerQueued` в `request_events`.
+5. Логирование в JSON-формате с полями `traceId`, `requestId`, `videoId`.
+
+## Environment Variables
+- `TELEGRAM_BOT_TOKEN` (required)
+- `POSTGRES_CONNECTION_STRING` (required)
+- `TELEGRAM_POLL_TIMEOUT_SECONDS` (optional, default: `30`)
+- `POLL_ERROR_DELAY_SECONDS` (optional, default: `3`)
+- `HTTP_TIMEOUT_SECONDS` (optional, default: `60`)
+
+Пример файла окружения: `.env.example`.
+
+## Local Run (Docker Compose)
+1. Создай `.env` на основе `.env.example` и укажи токен Telegram бота.
+2. Запусти:
+
+```bash
+docker compose up --build
+```
+
+## Local Run (dotnet)
+1. Подними PostgreSQL (локально или через docker).
+2. Экспортируй переменные:
+
+```bash
+export TELEGRAM_BOT_TOKEN="your_token"
+export POSTGRES_CONNECTION_STRING="Host=localhost;Port=5432;Database=youtubesummary;Username=postgres;Password=postgres"
+```
+
+3. Запусти бота:
+
+```bash
+dotnet run --project src/Bot/Bot.csproj
+```
+
+## Build and Test
+```bash
+dotnet build YoutubeSummary.sln
+dotnet test YoutubeSummary.sln
+```
+
+## Current Behavior
+1. Валидный YouTube URL:
+   - пользователю отправляется подтверждение с `RequestId`;
+   - в БД создается `summary_requests` со статусом `Pending`;
+   - в `request_events` создаются `RequestCreated` и `WorkerQueued`.
+2. Невалидный URL:
+   - бот отправляет сообщение о некорректной ссылке;
+   - запись в БД не создается.

@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: youtubesummary
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d youtubesummary"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  bot:
+    build:
+      context: .
+      dockerfile: src/Bot/Dockerfile
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      POSTGRES_CONNECTION_STRING: Host=postgres;Port=5432;Database=youtubesummary;Username=postgres;Password=postgres
+      TELEGRAM_POLL_TIMEOUT_SECONDS: 30
+      POLL_ERROR_DELAY_SECONDS: 3
+      HTTP_TIMEOUT_SECONDS: 60
+    depends_on:
+      postgres:
+        condition: service_healthy
