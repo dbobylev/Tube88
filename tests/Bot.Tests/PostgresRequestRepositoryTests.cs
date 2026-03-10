@@ -16,14 +16,10 @@ public sealed class PostgresRequestRepositoryTests
             .UseSqlite(connection)
             .Options;
 
-        await using (var setupContext = new AppDbContext(options))
-        {
-            await setupContext.Database.EnsureCreatedAsync();
-        }
+        await EnsureCreatedAsync(options);
 
         var fixedNow = new DateTime(2026, 3, 9, 12, 0, 0, DateTimeKind.Utc);
-        var dbContextFactory = new TestDbContextFactory(options);
-        var repository = new PostgresRequestRepository(dbContextFactory, new FakeClock(fixedNow));
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
 
         var requestId = await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
@@ -46,6 +42,104 @@ public sealed class PostgresRequestRepositoryTests
         Assert.Equal(2, events.Count);
         Assert.Contains(events, x => x.EventType == "RequestCreated");
         Assert.Contains(events, x => x.EventType == "WorkerQueued");
+    }
+
+    [Fact]
+    public async Task TryAcquireNextRequestAsync_TransitionsRequestToProcessing_AndWritesWorkerEvent()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await EnsureCreatedAsync(options);
+
+        var fixedNow = new DateTime(2026, 3, 10, 8, 0, 0, DateTimeKind.Utc);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
+        var requestId = await repository.CreatePendingRequestAsync(
+            telegramUserId: 1001,
+            videoUrl: "https://youtu.be/dQw4w9WgXcQ",
+            videoId: "dQw4w9WgXcQ",
+            traceId: "trace-123",
+            cancellationToken: CancellationToken.None);
+
+        var workItem = await repository.TryAcquireNextRequestAsync(CancellationToken.None);
+
+        Assert.NotNull(workItem);
+        Assert.Equal(requestId, workItem!.Id);
+        Assert.Equal("Pending", workItem.PreviousStatus);
+
+        await using var verifyContext = new AppDbContext(options);
+        var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
+        var workerPickedEvents = await verifyContext.RequestEvents
+            .Where(x => x.RequestId == requestId && x.EventType == "WorkerPicked")
+            .ToListAsync();
+
+        Assert.Equal("Processing", request.Status);
+        Assert.Single(workerPickedEvents);
+    }
+
+    [Fact]
+    public async Task TryAcquireNextRequestAsync_DoesNotReturnSameRequestTwice_WhenWorkersRace()
+    {
+        var databasePath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.db");
+
+        try
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite($"Data Source={databasePath}")
+                .Options;
+
+            await EnsureCreatedAsync(options);
+
+            var fixedNow = new DateTime(2026, 3, 10, 9, 0, 0, DateTimeKind.Utc);
+            var factory = new TestDbContextFactory(options);
+            var creator = new PostgresRequestRepository(factory, new FakeClock(fixedNow));
+
+            var requestId = await creator.CreatePendingRequestAsync(
+                telegramUserId: 1001,
+                videoUrl: "https://youtu.be/dQw4w9WgXcQ",
+                videoId: "dQw4w9WgXcQ",
+                traceId: "trace-123",
+                cancellationToken: CancellationToken.None);
+
+            var repository1 = new PostgresRequestRepository(factory, new FakeClock(fixedNow));
+            var repository2 = new PostgresRequestRepository(factory, new FakeClock(fixedNow));
+
+            var acquiredResults = await Task.WhenAll(
+                repository1.TryAcquireNextRequestAsync(CancellationToken.None),
+                repository2.TryAcquireNextRequestAsync(CancellationToken.None));
+
+            var acquired = acquiredResults
+                .Where(x => x is not null)
+                .Cast<SummaryRequestWorkItem>()
+                .ToList();
+
+            Assert.Single(acquired);
+            Assert.Equal(requestId, acquired[0].Id);
+
+            await using var verifyContext = new AppDbContext(options);
+            var workerPickedEvents = await verifyContext.RequestEvents
+                .Where(x => x.RequestId == requestId && x.EventType == "WorkerPicked")
+                .ToListAsync();
+
+            Assert.Single(workerPickedEvents);
+        }
+        finally
+        {
+            if (File.Exists(databasePath))
+            {
+                File.Delete(databasePath);
+            }
+        }
+    }
+
+    private static async Task EnsureCreatedAsync(DbContextOptions<AppDbContext> options)
+    {
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
     }
 
     private sealed class TestDbContextFactory : IDbContextFactory<AppDbContext>

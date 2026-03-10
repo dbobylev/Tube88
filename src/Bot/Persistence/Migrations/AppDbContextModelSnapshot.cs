@@ -60,6 +60,53 @@ namespace Bot.Persistence.Migrations
                     b.ToTable("request_events", (string)null);
                 });
 
+            modelBuilder.Entity("Bot.Persistence.Entities.SummaryContentEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Language")
+                        .HasColumnType("text")
+                        .HasColumnName("language");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<string>("SubtitleSource")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("subtitle_source");
+
+                    b.Property<string>("SubtitleText")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("subtitle_text");
+
+                    b.Property<string>("SummaryText")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("summary_text");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestId")
+                        .IsUnique()
+                        .HasDatabaseName("idx_summary_contents_request_id");
+
+                    b.ToTable("summary_contents", (string)null);
+                });
+
             modelBuilder.Entity("Bot.Persistence.Entities.SummaryRequestEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -194,6 +241,17 @@ namespace Bot.Persistence.Migrations
                     b.Navigation("Request");
                 });
 
+            modelBuilder.Entity("Bot.Persistence.Entities.SummaryContentEntity", b =>
+                {
+                    b.HasOne("Bot.Persistence.Entities.SummaryRequestEntity", "Request")
+                        .WithOne("SummaryContent")
+                        .HasForeignKey("Bot.Persistence.Entities.SummaryContentEntity", "RequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Request");
+                });
+
             modelBuilder.Entity("Bot.Persistence.Entities.TraceLogEntity", b =>
                 {
                     b.HasOne("Bot.Persistence.Entities.SummaryRequestEntity", "Request")
@@ -207,6 +265,8 @@ namespace Bot.Persistence.Migrations
             modelBuilder.Entity("Bot.Persistence.Entities.SummaryRequestEntity", b =>
                 {
                     b.Navigation("RequestEvents");
+
+                    b.Navigation("SummaryContent");
 
                     b.Navigation("TraceLogs");
                 });

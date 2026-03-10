@@ -1,11 +1,23 @@
 using System.Text.Json;
 using Bot.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Bot.Persistence;
 
 public sealed class PostgresRequestRepository : IRequestRepository
 {
+    private const string PendingStatus = "Pending";
+    private const string ProcessingStatus = "Processing";
+    private const string WaitingModelStatus = "WaitingModel";
+    private const string CompletedStatus = "Completed";
+    private const string FailedStatus = "Failed";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory;
     private readonly ISystemClock _clock;
 
@@ -34,7 +46,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
             TelegramUserId = telegramUserId.ToString(),
             VideoUrl = videoUrl,
             VideoId = videoId,
-            Status = "Pending",
+            Status = PendingStatus,
             TraceId = traceId,
             RetryCount = 0,
             NextRetryAt = null,
@@ -43,28 +55,340 @@ public sealed class PostgresRequestRepository : IRequestRepository
             UpdatedAt = now
         };
 
-        var requestCreatedEvent = BuildEventEntity(
+        dbContext.SummaryRequests.Add(request);
+        dbContext.RequestEvents.Add(BuildEventEntity(
             requestId,
             "RequestCreated",
-            JsonSerializer.Serialize(new { videoId, source = "telegram" }),
+            SerializePayload(new { videoId, source = "telegram" }),
             traceId,
-            now);
-
-        var workerQueuedEvent = BuildEventEntity(
+            now));
+        dbContext.RequestEvents.Add(BuildEventEntity(
             requestId,
             "WorkerQueued",
-            JsonSerializer.Serialize(new { reason = "new_request" }),
+            SerializePayload(new { reason = "new_request" }),
             traceId,
-            now);
-
-        dbContext.SummaryRequests.Add(request);
-        dbContext.RequestEvents.Add(requestCreatedEvent);
-        dbContext.RequestEvents.Add(workerQueuedEvent);
+            now));
 
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         return requestId;
+    }
+
+    public async Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken)
+    {
+        var now = _clock.UtcNow;
+
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+        AcquiredRequestRow? acquired;
+        if (dbContext.Database.IsNpgsql())
+        {
+            acquired = await AcquireWithSkipLockedAsync(dbContext, now, cancellationToken);
+        }
+        else
+        {
+            acquired = await AcquireWithCompareExchangeAsync(dbContext, now, cancellationToken);
+        }
+
+        if (acquired is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return null;
+        }
+
+        if (string.Equals(acquired.PreviousStatus, WaitingModelStatus, StringComparison.Ordinal))
+        {
+            dbContext.RequestEvents.Add(BuildEventEntity(
+                acquired.Id,
+                "ModelAvailable",
+                SerializePayload(new { previousStatus = acquired.PreviousStatus }),
+                acquired.TraceId,
+                now));
+        }
+
+        dbContext.RequestEvents.Add(BuildEventEntity(
+            acquired.Id,
+            "WorkerPicked",
+            SerializePayload(new { previousStatus = acquired.PreviousStatus }),
+            acquired.TraceId,
+            now));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return new SummaryRequestWorkItem(
+            acquired.Id,
+            acquired.VideoUrl,
+            acquired.VideoId,
+            acquired.TraceId,
+            acquired.RetryCount,
+            acquired.PreviousStatus);
+    }
+
+    public async Task SaveCompletedResultAsync(
+        Guid requestId,
+        string traceId,
+        SummaryContentData content,
+        CancellationToken cancellationToken)
+    {
+        var now = _clock.UtcNow;
+
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+        var request = await dbContext.SummaryRequests.SingleAsync(x => x.Id == requestId, cancellationToken);
+        var existingContent = await dbContext.SummaryContents.SingleOrDefaultAsync(x => x.RequestId == requestId, cancellationToken);
+
+        if (existingContent is null)
+        {
+            dbContext.SummaryContents.Add(new SummaryContentEntity
+            {
+                Id = Guid.NewGuid(),
+                RequestId = requestId,
+                SubtitleText = content.SubtitleText,
+                SummaryText = content.SummaryText,
+                Language = content.Language,
+                SubtitleSource = content.SubtitleSource,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+        else
+        {
+            existingContent.SubtitleText = content.SubtitleText;
+            existingContent.SummaryText = content.SummaryText;
+            existingContent.Language = content.Language;
+            existingContent.SubtitleSource = content.SubtitleSource;
+            existingContent.UpdatedAt = now;
+        }
+
+        request.Status = CompletedStatus;
+        request.ErrorCode = null;
+        request.ErrorMessage = null;
+        request.NextRetryAt = null;
+        request.LastModelError = null;
+        request.RetryCount = 0;
+        request.UpdatedAt = now;
+
+        dbContext.RequestEvents.Add(BuildEventEntity(
+            requestId,
+            "SubtitlesFetched",
+            SerializePayload(new
+            {
+                content.Language,
+                content.SubtitleSource,
+                subtitleLength = content.SubtitleText.Length
+            }),
+            traceId,
+            now));
+        dbContext.RequestEvents.Add(BuildEventEntity(
+            requestId,
+            "SummaryGenerated",
+            SerializePayload(new { summaryLength = content.SummaryText.Length }),
+            traceId,
+            now));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task MarkWaitingModelAsync(
+        Guid requestId,
+        string traceId,
+        int retryCount,
+        DateTime nextRetryAt,
+        string lastModelError,
+        CancellationToken cancellationToken)
+    {
+        var now = _clock.UtcNow;
+
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+        var request = await dbContext.SummaryRequests.SingleAsync(x => x.Id == requestId, cancellationToken);
+        request.Status = WaitingModelStatus;
+        request.ErrorCode = null;
+        request.ErrorMessage = null;
+        request.RetryCount = retryCount;
+        request.NextRetryAt = nextRetryAt;
+        request.LastModelError = lastModelError;
+        request.UpdatedAt = now;
+
+        dbContext.RequestEvents.Add(BuildEventEntity(
+            requestId,
+            "ModelUnavailable",
+            SerializePayload(new { retryCount, nextRetryAt, lastModelError }),
+            traceId,
+            now));
+        dbContext.RequestEvents.Add(BuildEventEntity(
+            requestId,
+            "RetryScheduled",
+            SerializePayload(new { retryCount, nextRetryAt, reason = "model_unavailable" }),
+            traceId,
+            now));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task ScheduleRetryAsync(
+        Guid requestId,
+        string traceId,
+        string errorCode,
+        string errorMessage,
+        int retryCount,
+        DateTime nextRetryAt,
+        CancellationToken cancellationToken)
+    {
+        var now = _clock.UtcNow;
+
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+        var request = await dbContext.SummaryRequests.SingleAsync(x => x.Id == requestId, cancellationToken);
+        request.Status = PendingStatus;
+        request.ErrorCode = errorCode;
+        request.ErrorMessage = errorMessage;
+        request.RetryCount = retryCount;
+        request.NextRetryAt = nextRetryAt;
+        request.LastModelError = null;
+        request.UpdatedAt = now;
+
+        dbContext.RequestEvents.Add(BuildEventEntity(
+            requestId,
+            "RetryScheduled",
+            SerializePayload(new { errorCode, retryCount, nextRetryAt }),
+            traceId,
+            now));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task MarkFailedAsync(
+        Guid requestId,
+        string traceId,
+        string errorCode,
+        string errorMessage,
+        int retryCount,
+        string? lastModelError,
+        CancellationToken cancellationToken)
+    {
+        var now = _clock.UtcNow;
+
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+        var request = await dbContext.SummaryRequests.SingleAsync(x => x.Id == requestId, cancellationToken);
+        request.Status = FailedStatus;
+        request.ErrorCode = errorCode;
+        request.ErrorMessage = errorMessage;
+        request.RetryCount = retryCount;
+        request.NextRetryAt = null;
+        request.LastModelError = lastModelError;
+        request.UpdatedAt = now;
+
+        dbContext.RequestEvents.Add(BuildEventEntity(
+            requestId,
+            "NonRecoverableError",
+            SerializePayload(new { errorCode, errorMessage }),
+            traceId,
+            now));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private async Task<AcquiredRequestRow?> AcquireWithSkipLockedAsync(
+        AppDbContext dbContext,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var nowParameter = new NpgsqlParameter("now", now);
+
+        var query = dbContext.Database.SqlQueryRaw<AcquiredRequestRow>(
+            """
+            WITH candidate AS (
+                SELECT id, status
+                FROM summary_requests
+                WHERE status IN ('Pending', 'WaitingModel')
+                  AND (next_retry_at IS NULL OR next_retry_at <= @now)
+                ORDER BY CASE status WHEN 'Pending' THEN 0 ELSE 1 END, created_at
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            UPDATE summary_requests AS request
+            SET status = 'Processing',
+                error_code = NULL,
+                error_message = NULL,
+                next_retry_at = NULL,
+                last_model_error = NULL,
+                updated_at = @now
+            FROM candidate
+            WHERE request.id = candidate.id
+            RETURNING request.id,
+                      request.video_url,
+                      request.video_id,
+                      request.trace_id,
+                      request.retry_count,
+                      candidate.status AS previous_status;
+            """,
+            nowParameter);
+
+        return await query.SingleOrDefaultAsync(cancellationToken);
+    }
+
+    private async Task<AcquiredRequestRow?> AcquireWithCompareExchangeAsync(
+        AppDbContext dbContext,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var candidate = await dbContext.SummaryRequests
+                .AsNoTracking()
+                .Where(x =>
+                    (x.Status == PendingStatus || x.Status == WaitingModelStatus)
+                    && (x.NextRetryAt == null || x.NextRetryAt <= now))
+                .OrderBy(x => x.Status == PendingStatus ? 0 : 1)
+                .ThenBy(x => x.CreatedAt)
+                .Select(x => new AcquiredRequestRow
+                {
+                    Id = x.Id,
+                    VideoUrl = x.VideoUrl,
+                    VideoId = x.VideoId,
+                    TraceId = x.TraceId,
+                    RetryCount = x.RetryCount,
+                    PreviousStatus = x.Status
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (candidate is null)
+            {
+                return null;
+            }
+
+            var updated = await dbContext.SummaryRequests
+                .Where(x => x.Id == candidate.Id && x.Status == candidate.PreviousStatus)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(x => x.Status, ProcessingStatus)
+                    .SetProperty(x => x.ErrorCode, (string?)null)
+                    .SetProperty(x => x.ErrorMessage, (string?)null)
+                    .SetProperty(x => x.NextRetryAt, (DateTime?)null)
+                    .SetProperty(x => x.LastModelError, (string?)null)
+                    .SetProperty(x => x.UpdatedAt, now), cancellationToken);
+
+            if (updated == 1)
+            {
+                return candidate;
+            }
+
+            dbContext.ChangeTracker.Clear();
+        }
+
+        return null;
     }
 
     private static RequestEventEntity BuildEventEntity(
@@ -83,5 +407,20 @@ public sealed class PostgresRequestRepository : IRequestRepository
             TraceId = traceId,
             CreatedAt = createdAt
         };
+    }
+
+    private static string SerializePayload(object payload)
+    {
+        return JsonSerializer.Serialize(payload, JsonOptions);
+    }
+
+    private sealed class AcquiredRequestRow
+    {
+        public Guid Id { get; init; }
+        public string VideoUrl { get; init; } = string.Empty;
+        public string VideoId { get; init; } = string.Empty;
+        public string TraceId { get; init; } = string.Empty;
+        public int RetryCount { get; init; }
+        public string PreviousStatus { get; init; } = string.Empty;
     }
 }

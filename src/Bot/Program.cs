@@ -4,6 +4,7 @@ using Bot.Persistence;
 using Bot.Summary;
 using Bot.Subtitles;
 using Bot.Telegram;
+using Bot.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -27,6 +28,9 @@ builder.Services
 builder.Services
     .AddOptions<OllamaOptions>()
     .Bind(builder.Configuration.GetSection("Ollama"));
+builder.Services
+    .AddOptions<WorkerOptions>()
+    .Bind(builder.Configuration.GetSection("Worker"));
 builder.Services.AddSingleton<ISystemClock, SystemClock>();
 builder.Services.AddSingleton<IRequestRepository, PostgresRequestRepository>();
 builder.Services.AddSingleton<ITraceLogger, TraceLogger>();
@@ -43,6 +47,7 @@ builder.Services.AddSingleton<TelegramBotGateway>();
 builder.Services.AddSingleton<ITelegramUpdateSource>(sp => sp.GetRequiredService<TelegramBotGateway>());
 builder.Services.AddSingleton<ITelegramNotifier>(sp => sp.GetRequiredService<TelegramBotGateway>());
 builder.Services.AddSingleton<TelegramBotRunner>();
+builder.Services.AddHostedService<SummaryWorker>();
 
 using var host = builder.Build();
 
@@ -61,9 +66,19 @@ await traceLogger.InfoAsync(
     traceId: serviceTraceId,
     details: new { settings.PollTimeoutSeconds, settings.PollErrorDelaySeconds },
     cancellationToken: CancellationToken.None);
-await runner.RunAsync(cancellation.Token);
-await traceLogger.InfoAsync(
-    component: "bot.program",
-    message: "service_stopped",
-    traceId: serviceTraceId,
-    cancellationToken: CancellationToken.None);
+
+await host.StartAsync(cancellation.Token);
+
+try
+{
+    await runner.RunAsync(cancellation.Token);
+}
+finally
+{
+    await host.StopAsync(CancellationToken.None);
+    await traceLogger.InfoAsync(
+        component: "bot.program",
+        message: "service_stopped",
+        traceId: serviceTraceId,
+        cancellationToken: CancellationToken.None);
+}

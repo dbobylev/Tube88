@@ -6,6 +6,7 @@ namespace Bot.Persistence;
 public sealed class AppDbContext : DbContext
 {
     public DbSet<SummaryRequestEntity> SummaryRequests => Set<SummaryRequestEntity>();
+    public DbSet<SummaryContentEntity> SummaryContents => Set<SummaryContentEntity>();
     public DbSet<RequestEventEntity> RequestEvents => Set<RequestEventEntity>();
     public DbSet<TraceLogEntity> TraceLogs => Set<TraceLogEntity>();
 
@@ -43,6 +44,31 @@ public sealed class AppDbContext : DbContext
 
             entity.HasIndex(x => new { x.Status, x.NextRetryAt })
                 .HasDatabaseName("idx_summary_requests_status_next_retry");
+        });
+
+        modelBuilder.Entity<SummaryContentEntity>(entity =>
+        {
+            entity.ToTable("summary_contents");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.RequestId).HasColumnName("request_id").IsRequired();
+            entity.Property(x => x.SubtitleText).HasColumnName("subtitle_text").IsRequired();
+            entity.Property(x => x.SummaryText).HasColumnName("summary_text").IsRequired();
+            entity.Property(x => x.Language).HasColumnName("language");
+            entity.Property(x => x.SubtitleSource).HasColumnName("subtitle_source").IsRequired();
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at");
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+
+            entity.HasIndex(x => x.RequestId)
+                .IsUnique()
+                .HasDatabaseName("idx_summary_contents_request_id");
+
+            entity.HasOne(x => x.Request)
+                .WithOne(x => x.SummaryContent)
+                .HasForeignKey<SummaryContentEntity>(x => x.RequestId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<RequestEventEntity>(entity =>

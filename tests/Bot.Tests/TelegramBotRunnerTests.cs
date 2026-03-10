@@ -119,6 +119,31 @@ public sealed class TelegramBotRunnerTests
             LastSaved = new SavedRequest(telegramUserId, videoUrl, videoId, traceId);
             return Task.FromResult(Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
         }
+
+        public Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken)
+        {
+            return Task.FromResult<SummaryRequestWorkItem?>(null);
+        }
+
+        public Task SaveCompletedResultAsync(Guid requestId, string traceId, SummaryContentData content, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task MarkWaitingModelAsync(Guid requestId, string traceId, int retryCount, DateTime nextRetryAt, string lastModelError, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task ScheduleRetryAsync(Guid requestId, string traceId, string errorCode, string errorMessage, int retryCount, DateTime nextRetryAt, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task MarkFailedAsync(Guid requestId, string traceId, string errorCode, string errorMessage, int retryCount, string? lastModelError, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
     }
 
     private sealed record SavedRequest(long TelegramUserId, string VideoUrl, string VideoId, string TraceId);
