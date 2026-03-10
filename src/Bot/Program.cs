@@ -1,6 +1,7 @@
 using Bot;
 using Bot.Logging;
 using Bot.Persistence;
+using Bot.Summary;
 using Bot.Subtitles;
 using Bot.Telegram;
 using Microsoft.EntityFrameworkCore;
@@ -23,11 +24,19 @@ builder.Services.AddDbContextFactory<AppDbContext>(options =>
 builder.Services
     .AddOptions<YtDlpOptions>()
     .Bind(builder.Configuration.GetSection("YtDlp"));
+builder.Services
+    .AddOptions<OllamaOptions>()
+    .Bind(builder.Configuration.GetSection("Ollama"));
 builder.Services.AddSingleton<ISystemClock, SystemClock>();
 builder.Services.AddSingleton<IRequestRepository, PostgresRequestRepository>();
 builder.Services.AddSingleton<ITraceLogger, TraceLogger>();
 builder.Services.AddSingleton<IExternalProcessRunner, ExternalProcessRunner>();
 builder.Services.AddSingleton<ISubtitleProvider, YtDlpSubtitleProvider>();
+builder.Services.AddHttpClient(OllamaSummaryProvider.HttpClientName, client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+});
+builder.Services.AddSingleton<IAiSummaryProvider, OllamaSummaryProvider>();
 builder.Services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(settings.TelegramBotToken));
 builder.Services.AddSingleton<ITelegramSdkClient, TelegramBotSdkClient>();
 builder.Services.AddSingleton<TelegramBotGateway>();

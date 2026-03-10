@@ -58,6 +58,13 @@
 - `YtDlp__BinaryPath` (optional, default: `yt-dlp`)
 - `YtDlp__TimeoutSeconds` (optional, default: `120`)
 - `YtDlp__PreferredLanguages__0..N` (optional, default: `ru.*`, `en.*`, `*`)
+- `Ollama__BaseUrl` (required in LAN setup, example: `http://192.168.1.10:11434`)
+- `Ollama__Model` (optional, default: `llama3.1:8b`)
+- `Ollama__TimeoutSeconds` (optional, default: `120`)
+- `Ollama__Temperature` (optional, default: `0.2`)
+- `Ollama__MaxInputBytes` (optional, default: `262144`)
+- `Ollama__RetryCount` (optional, default: `2`)
+- `Ollama__RetryBaseDelayMs` (optional, default: `500`)
 
 Пример файла окружения: `.env.example`.
 
@@ -102,6 +109,14 @@ dotnet ef database update --project src/Bot/Bot.csproj
 ## Build and Test
 ```bash
 dotnet build YoutubeSummary.sln
+dotnet test YoutubeSummary.sln
+```
+
+## Проверка OLLAMA подключения
+1. Убедись, что `Ollama__BaseUrl` указывает на доступный LAN-хост с OLLAMA.
+2. Проверь модель на удаленном хосте (`ollama list`) и выставь `Ollama__Model`.
+3. Запусти тесты:
+```bash
 dotnet test YoutubeSummary.sln
 ```
 
