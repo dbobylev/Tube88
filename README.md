@@ -55,6 +55,9 @@
 - `TELEGRAM_POLL_TIMEOUT_SECONDS` (optional, default: `30`)
 - `POLL_ERROR_DELAY_SECONDS` (optional, default: `3`)
 - `HTTP_TIMEOUT_SECONDS` (optional, default: `60`)
+- `YtDlp__BinaryPath` (optional, default: `yt-dlp`)
+- `YtDlp__TimeoutSeconds` (optional, default: `120`)
+- `YtDlp__PreferredLanguages__0..N` (optional, default: `ru.*`, `en.*`, `*`)
 
 Пример файла окружения: `.env.example`.
 

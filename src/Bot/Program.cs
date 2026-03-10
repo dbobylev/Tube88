@@ -1,6 +1,7 @@
 using Bot;
 using Bot.Logging;
 using Bot.Persistence;
+using Bot.Subtitles;
 using Bot.Telegram;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,9 +20,14 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddSingleton(settings);
 builder.Services.AddDbContextFactory<AppDbContext>(options =>
     options.UseNpgsql(settings.PostgresConnectionString));
+builder.Services
+    .AddOptions<YtDlpOptions>()
+    .Bind(builder.Configuration.GetSection("YtDlp"));
 builder.Services.AddSingleton<ISystemClock, SystemClock>();
 builder.Services.AddSingleton<IRequestRepository, PostgresRequestRepository>();
 builder.Services.AddSingleton<ITraceLogger, TraceLogger>();
+builder.Services.AddSingleton<IExternalProcessRunner, ExternalProcessRunner>();
+builder.Services.AddSingleton<ISubtitleProvider, YtDlpSubtitleProvider>();
 builder.Services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(settings.TelegramBotToken));
 builder.Services.AddSingleton<ITelegramSdkClient, TelegramBotSdkClient>();
 builder.Services.AddSingleton<TelegramBotGateway>();
