@@ -316,8 +316,8 @@ public sealed class PostgresRequestRepository : IRequestRepository
                 WHERE status IN ('Pending', 'WaitingModel')
                   AND (next_retry_at IS NULL OR next_retry_at <= @now)
                 ORDER BY CASE status WHEN 'Pending' THEN 0 ELSE 1 END, created_at
-                FOR UPDATE SKIP LOCKED
                 LIMIT 1
+                FOR UPDATE SKIP LOCKED
             )
             UPDATE summary_requests AS request
             SET status = 'Processing',
