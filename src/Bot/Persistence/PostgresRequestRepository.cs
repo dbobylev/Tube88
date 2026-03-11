@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Bot.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Bot.Persistence;
@@ -341,8 +342,32 @@ public sealed class PostgresRequestRepository : IRequestRepository
 
         try
         {
-            var query = dbContext.Database.SqlQueryRaw<AcquiredRequestRow>(sql, nowParameter);
-            return await query.SingleOrDefaultAsync(cancellationToken);
+            var connection = dbContext.Database.GetDbConnection();
+            if (connection.State != System.Data.ConnectionState.Open)
+            {
+                await connection.OpenAsync(cancellationToken);
+            }
+
+            await using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.Transaction = dbContext.Database.CurrentTransaction?.GetDbTransaction();
+            command.Parameters.Add(nowParameter);
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            return new AcquiredRequestRow
+            {
+                Id = reader.GetFieldValue<Guid>(reader.GetOrdinal("id")),
+                VideoUrl = reader.GetString(reader.GetOrdinal("video_url")),
+                VideoId = reader.GetString(reader.GetOrdinal("video_id")),
+                TraceId = reader.GetString(reader.GetOrdinal("trace_id")),
+                RetryCount = reader.GetInt32(reader.GetOrdinal("retry_count")),
+                PreviousStatus = reader.GetString(reader.GetOrdinal("previous_status"))
+            };
         }
         catch (PostgresException ex)
         {
