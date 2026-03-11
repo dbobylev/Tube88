@@ -306,7 +306,10 @@ public sealed class PostgresRequestRepository : IRequestRepository
         DateTime now,
         CancellationToken cancellationToken)
     {
-        var nowParameter = new NpgsqlParameter("now", now);
+        var nowParameter = new NpgsqlParameter("now", NpgsqlTypes.NpgsqlDbType.TimestampTz)
+        {
+            Value = now
+        };
 
         var query = dbContext.Database.SqlQueryRaw<AcquiredRequestRow>(
             """
