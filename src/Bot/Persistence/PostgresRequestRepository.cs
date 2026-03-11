@@ -311,7 +311,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
             Value = now
         };
 
-        var query = dbContext.Database.SqlQueryRaw<AcquiredRequestRow>(
+        const string sql =
             """
             WITH candidate AS (
                 SELECT id, status
@@ -337,10 +337,37 @@ public sealed class PostgresRequestRepository : IRequestRepository
                       request.trace_id,
                       request.retry_count,
                       candidate.status AS previous_status;
-            """,
-            nowParameter);
+            """;
 
-        return await query.SingleOrDefaultAsync(cancellationToken);
+        try
+        {
+            var query = dbContext.Database.SqlQueryRaw<AcquiredRequestRow>(sql, nowParameter);
+            return await query.SingleOrDefaultAsync(cancellationToken);
+        }
+        catch (PostgresException ex)
+        {
+            throw new InvalidOperationException(
+                $"""
+                AcquireWithSkipLockedAsync failed.
+
+                SqlState: {ex.SqlState}
+                Message: {ex.MessageText}
+                Position: {ex.Position}
+                Detail: {ex.Detail}
+                Hint: {ex.Hint}
+                Where: {ex.Where}
+                InternalQuery: {ex.InternalQuery}
+
+                Parameter now: {now:o}
+                Parameter now.Kind: {now.Kind}
+                Parameter DbType: {nowParameter.DbType}
+                Parameter NpgsqlDbType: {nowParameter.NpgsqlDbType}
+
+                SQL:
+                {sql}
+                """,
+                ex);
+        }
     }
 
     private async Task<AcquiredRequestRow?> AcquireWithCompareExchangeAsync(
