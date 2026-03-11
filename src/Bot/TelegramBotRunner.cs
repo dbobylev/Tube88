@@ -101,6 +101,7 @@ public sealed class TelegramBotRunner
         var telegramUserId = message.FromUserId ?? message.ChatId;
         var requestId = await _repository.CreatePendingRequestAsync(
             telegramUserId,
+            message.ChatId,
             text,
             videoId,
             traceId,
@@ -114,7 +115,8 @@ public sealed class TelegramBotRunner
             details: new
             {
                 videoId,
-                telegramUserId
+                telegramUserId,
+                telegramChatId = message.ChatId
             },
             cancellationToken: cancellationToken);
 

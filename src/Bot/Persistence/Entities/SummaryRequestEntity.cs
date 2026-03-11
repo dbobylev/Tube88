@@ -4,6 +4,7 @@ public sealed class SummaryRequestEntity
 {
     public Guid Id { get; set; }
     public string TelegramUserId { get; set; } = string.Empty;
+    public long TelegramChatId { get; set; }
     public string VideoUrl { get; set; } = string.Empty;
     public string VideoId { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;

@@ -143,6 +143,10 @@ namespace Bot.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("status");
 
+                    b.Property<long>("TelegramChatId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("telegram_chat_id");
+
                     b.Property<string>("TelegramUserId")
                         .IsRequired()
                         .HasColumnType("text")

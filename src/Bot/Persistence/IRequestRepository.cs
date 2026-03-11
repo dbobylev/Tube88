@@ -4,6 +4,7 @@ public interface IRequestRepository
 {
     Task<Guid> CreatePendingRequestAsync(
         long telegramUserId,
+        long telegramChatId,
         string videoUrl,
         string videoId,
         string traceId,
@@ -11,10 +12,18 @@ public interface IRequestRepository
 
     Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken);
 
-    Task SaveCompletedResultAsync(
+    Task SaveGeneratedSummaryAsync(
         Guid requestId,
         string traceId,
         SummaryContentData content,
+        CancellationToken cancellationToken);
+
+    Task<SummaryContentData?> GetSummaryContentAsync(Guid requestId, CancellationToken cancellationToken);
+
+    Task MarkCompletedAsync(
+        Guid requestId,
+        string traceId,
+        int deliveredMessageCount,
         CancellationToken cancellationToken);
 
     Task MarkWaitingModelAsync(

@@ -30,6 +30,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
 
     public async Task<Guid> CreatePendingRequestAsync(
         long telegramUserId,
+        long telegramChatId,
         string videoUrl,
         string videoId,
         string traceId,
@@ -45,6 +46,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
         {
             Id = requestId,
             TelegramUserId = telegramUserId.ToString(),
+            TelegramChatId = telegramChatId,
             VideoUrl = videoUrl,
             VideoId = videoId,
             Status = PendingStatus,
@@ -60,7 +62,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
         dbContext.RequestEvents.Add(BuildEventEntity(
             requestId,
             "RequestCreated",
-            SerializePayload(new { videoId, source = "telegram" }),
+            SerializePayload(new { videoId, source = "telegram", telegramChatId }),
             traceId,
             now));
         dbContext.RequestEvents.Add(BuildEventEntity(
@@ -124,11 +126,12 @@ public sealed class PostgresRequestRepository : IRequestRepository
             acquired.VideoUrl,
             acquired.VideoId,
             acquired.TraceId,
+            acquired.TelegramChatId,
             acquired.RetryCount,
             acquired.PreviousStatus);
     }
 
-    public async Task SaveCompletedResultAsync(
+    public async Task SaveGeneratedSummaryAsync(
         Guid requestId,
         string traceId,
         SummaryContentData content,
@@ -165,12 +168,6 @@ public sealed class PostgresRequestRepository : IRequestRepository
             existingContent.UpdatedAt = now;
         }
 
-        request.Status = CompletedStatus;
-        request.ErrorCode = null;
-        request.ErrorMessage = null;
-        request.NextRetryAt = null;
-        request.LastModelError = null;
-        request.RetryCount = 0;
         request.UpdatedAt = now;
 
         dbContext.RequestEvents.Add(BuildEventEntity(
@@ -188,6 +185,52 @@ public sealed class PostgresRequestRepository : IRequestRepository
             requestId,
             "SummaryGenerated",
             SerializePayload(new { summaryLength = content.SummaryText.Length }),
+            traceId,
+            now));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<SummaryContentData?> GetSummaryContentAsync(Guid requestId, CancellationToken cancellationToken)
+    {
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await dbContext.SummaryContents
+            .AsNoTracking()
+            .Where(x => x.RequestId == requestId)
+            .Select(x => new SummaryContentData(
+                x.SubtitleText,
+                x.SummaryText,
+                x.Language,
+                x.SubtitleSource))
+            .SingleOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task MarkCompletedAsync(
+        Guid requestId,
+        string traceId,
+        int deliveredMessageCount,
+        CancellationToken cancellationToken)
+    {
+        var now = _clock.UtcNow;
+
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+        var request = await dbContext.SummaryRequests.SingleAsync(x => x.Id == requestId, cancellationToken);
+        request.Status = CompletedStatus;
+        request.ErrorCode = null;
+        request.ErrorMessage = null;
+        request.NextRetryAt = null;
+        request.LastModelError = null;
+        request.RetryCount = 0;
+        request.UpdatedAt = now;
+
+        dbContext.RequestEvents.Add(BuildEventEntity(
+            requestId,
+            "DeliverySucceeded",
+            SerializePayload(new { deliveredMessageCount }),
             traceId,
             now));
 
@@ -333,6 +376,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
             FROM candidate
             WHERE request.id = candidate.id
             RETURNING request.id,
+                      request.telegram_chat_id,
                       request.video_url,
                       request.video_id,
                       request.trace_id,
@@ -362,6 +406,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
             return new AcquiredRequestRow
             {
                 Id = reader.GetFieldValue<Guid>(reader.GetOrdinal("id")),
+                TelegramChatId = reader.GetInt64(reader.GetOrdinal("telegram_chat_id")),
                 VideoUrl = reader.GetString(reader.GetOrdinal("video_url")),
                 VideoId = reader.GetString(reader.GetOrdinal("video_id")),
                 TraceId = reader.GetString(reader.GetOrdinal("trace_id")),
@@ -412,6 +457,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
                 .Select(x => new AcquiredRequestRow
                 {
                     Id = x.Id,
+                    TelegramChatId = x.TelegramChatId,
                     VideoUrl = x.VideoUrl,
                     VideoId = x.VideoId,
                     TraceId = x.TraceId,
@@ -472,6 +518,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
     private sealed class AcquiredRequestRow
     {
         public Guid Id { get; init; }
+        public long TelegramChatId { get; init; }
         public string VideoUrl { get; init; } = string.Empty;
         public string VideoId { get; init; } = string.Empty;
         public string TraceId { get; init; } = string.Empty;

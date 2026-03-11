@@ -36,6 +36,7 @@ public sealed class TelegramBotRunnerTests
 
         var saved = repository.LastSaved!;
         Assert.Equal(1001, saved.TelegramUserId);
+        Assert.Equal(2001, saved.TelegramChatId);
         Assert.Equal("https://youtu.be/dQw4w9WgXcQ", saved.VideoUrl);
         Assert.Equal("dQw4w9WgXcQ", saved.VideoId);
         Assert.False(string.IsNullOrWhiteSpace(saved.TraceId));
@@ -113,10 +114,10 @@ public sealed class TelegramBotRunnerTests
         public int CreatePendingCalls { get; private set; }
         public SavedRequest? LastSaved { get; private set; }
 
-        public Task<Guid> CreatePendingRequestAsync(long telegramUserId, string videoUrl, string videoId, string traceId, CancellationToken cancellationToken)
+        public Task<Guid> CreatePendingRequestAsync(long telegramUserId, long telegramChatId, string videoUrl, string videoId, string traceId, CancellationToken cancellationToken)
         {
             CreatePendingCalls++;
-            LastSaved = new SavedRequest(telegramUserId, videoUrl, videoId, traceId);
+            LastSaved = new SavedRequest(telegramUserId, telegramChatId, videoUrl, videoId, traceId);
             return Task.FromResult(Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
         }
 
@@ -125,7 +126,17 @@ public sealed class TelegramBotRunnerTests
             return Task.FromResult<SummaryRequestWorkItem?>(null);
         }
 
-        public Task SaveCompletedResultAsync(Guid requestId, string traceId, SummaryContentData content, CancellationToken cancellationToken)
+        public Task SaveGeneratedSummaryAsync(Guid requestId, string traceId, SummaryContentData content, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task<SummaryContentData?> GetSummaryContentAsync(Guid requestId, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task MarkCompletedAsync(Guid requestId, string traceId, int deliveredMessageCount, CancellationToken cancellationToken)
         {
             throw new NotSupportedException();
         }
@@ -146,7 +157,7 @@ public sealed class TelegramBotRunnerTests
         }
     }
 
-    private sealed record SavedRequest(long TelegramUserId, string VideoUrl, string VideoId, string TraceId);
+    private sealed record SavedRequest(long TelegramUserId, long TelegramChatId, string VideoUrl, string VideoId, string TraceId);
 
     private sealed class TestTraceLogger : ITraceLogger
     {

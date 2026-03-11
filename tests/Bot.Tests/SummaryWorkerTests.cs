@@ -2,6 +2,7 @@ using Bot.Logging;
 using Bot.Persistence;
 using Bot.Summary;
 using Bot.Subtitles;
+using Bot.Telegram;
 using Bot.Worker;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -27,16 +28,19 @@ public sealed class SummaryWorkerTests
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
         var requestId = await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
+            telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-123",
             cancellationToken: CancellationToken.None);
 
         var traceLogger = new TestTraceLogger();
+        var notifier = new TestNotifier();
         using var worker = new SummaryWorker(
             repository,
             new TestSubtitleProvider(new SubtitleResult("subtitle text", "en", "auto", "<xml/>")),
             new TestAiSummaryProvider(new SummaryResult("summary text", "llama3", "ollama", "v1")),
+            notifier,
             traceLogger,
             new FakeClock(fixedNow),
             Options.Create(new WorkerOptions
@@ -71,12 +75,132 @@ public sealed class SummaryWorkerTests
         Assert.Equal("summary text", content.SummaryText);
         Assert.Equal("en", content.Language);
         Assert.Equal("auto", content.SubtitleSource);
+        Assert.Single(notifier.Messages);
+        Assert.Equal(2001, notifier.Messages[0].ChatId);
+        Assert.Contains("Саммари готово", notifier.Messages[0].Text, StringComparison.Ordinal);
         Assert.Contains("WorkerPicked", events);
         Assert.Contains("SubtitlesFetched", events);
         Assert.Contains("SummaryGenerated", events);
+        Assert.Contains("DeliverySucceeded", events);
         Assert.Contains(traceLogger.Entries, x => x.Message == "subtitle_fetch_started" && x.RequestId == requestId);
         Assert.Contains(traceLogger.Entries, x => x.Message == "summary_generation_completed" && x.RequestId == requestId);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "delivery_started" && x.RequestId == requestId);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "delivery_succeeded" && x.RequestId == requestId);
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_completed" && x.RequestId == requestId);
+    }
+
+    [Fact]
+    public async Task Worker_RetriesDeliveryFailure_AndReusesGeneratedSummary()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await EnsureCreatedAsync(options);
+
+        var fixedNow = new DateTime(2026, 3, 10, 12, 30, 0, DateTimeKind.Utc);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
+        var requestId = await repository.CreatePendingRequestAsync(
+            telegramUserId: 1001,
+            telegramChatId: 2001,
+            videoUrl: "https://youtu.be/dQw4w9WgXcQ",
+            videoId: "dQw4w9WgXcQ",
+            traceId: "trace-delivery",
+            cancellationToken: CancellationToken.None);
+
+        var traceLogger = new TestTraceLogger();
+        var notifier = new TestNotifier(new InvalidOperationException("telegram unavailable"));
+        var subtitleProvider = new TestSubtitleProvider(new SubtitleResult("subtitle text", "en", "auto", "<xml/>"));
+        var aiProvider = new TestAiSummaryProvider(new SummaryResult("summary text", "llama3", "ollama", "v1"));
+
+        using var firstWorker = new SummaryWorker(
+            repository,
+            subtitleProvider,
+            aiProvider,
+            notifier,
+            traceLogger,
+            new FakeClock(fixedNow),
+            Options.Create(new WorkerOptions
+            {
+                PollIntervalMs = 10,
+                BatchSize = 1,
+                MaxRetryCount = 3,
+                RetryBaseDelayMs = 200
+            }));
+
+        await firstWorker.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await WaitForStatusAsync(options, requestId, "Pending");
+        }
+        finally
+        {
+            await firstWorker.StopAsync(CancellationToken.None);
+        }
+
+        await using (var retryContext = new AppDbContext(options))
+        {
+            var request = await retryContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
+            var content = await retryContext.SummaryContents.SingleAsync(x => x.RequestId == requestId);
+            var events = await retryContext.RequestEvents
+                .Where(x => x.RequestId == requestId)
+                .Select(x => x.EventType)
+                .ToListAsync();
+
+            Assert.Equal("Pending", request.Status);
+            Assert.Equal(1, request.RetryCount);
+            Assert.Equal(fixedNow.AddMilliseconds(200), request.NextRetryAt);
+            Assert.Equal("delivery.telegram_send_failed", request.ErrorCode);
+            Assert.Equal("summary text", content.SummaryText);
+            Assert.DoesNotContain("DeliverySucceeded", events);
+        }
+
+        var resumedAt = fixedNow.AddMilliseconds(250);
+        var resumedNotifier = new TestNotifier();
+        using var secondWorker = new SummaryWorker(
+            new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(resumedAt)),
+            subtitleProvider,
+            aiProvider,
+            resumedNotifier,
+            traceLogger,
+            new FakeClock(resumedAt),
+            Options.Create(new WorkerOptions
+            {
+                PollIntervalMs = 10,
+                BatchSize = 1,
+                MaxRetryCount = 3,
+                RetryBaseDelayMs = 200
+            }));
+
+        await secondWorker.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await WaitForStatusAsync(options, requestId, "Completed");
+        }
+        finally
+        {
+            await secondWorker.StopAsync(CancellationToken.None);
+        }
+
+        await using var verifyContext = new AppDbContext(options);
+        var finalRequest = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
+        var finalEvents = await verifyContext.RequestEvents
+            .Where(x => x.RequestId == requestId)
+            .Select(x => x.EventType)
+            .ToListAsync();
+
+        Assert.Equal("Completed", finalRequest.Status);
+        Assert.Equal(1, subtitleProvider.CallCount);
+        Assert.Equal(1, aiProvider.CallCount);
+        Assert.Single(resumedNotifier.Messages);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "delivery_failed" && x.RequestId == requestId);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "summary_reused_for_delivery" && x.RequestId == requestId);
+        Assert.Contains("DeliverySucceeded", finalEvents);
     }
 
     [Fact]
@@ -95,6 +219,7 @@ public sealed class SummaryWorkerTests
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
         var requestId = await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
+            telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-456",
@@ -104,6 +229,7 @@ public sealed class SummaryWorkerTests
             repository,
             new TestSubtitleProvider(new SubtitleResult("subtitle text", "ru", "auto", "<xml/>")),
             new TestAiSummaryProvider(new AiSummaryProviderException(AiSummaryErrorCode.ModelUnavailable, "model unavailable")),
+            new TestNotifier(),
             new TestTraceLogger(),
             new FakeClock(fixedNow),
             Options.Create(new WorkerOptions
@@ -156,6 +282,7 @@ public sealed class SummaryWorkerTests
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
         var requestId = await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
+            telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-789",
@@ -166,6 +293,7 @@ public sealed class SummaryWorkerTests
             repository,
             new TestSubtitleProvider(new SubtitleProviderException(SubtitleErrorCode.NoSubtitles, "no subtitles")),
             new TestAiSummaryProvider(new SummaryResult("unused", "llama3", "ollama", "v1")),
+            new TestNotifier(),
             traceLogger,
             new FakeClock(fixedNow),
             Options.Create(new WorkerOptions
@@ -261,6 +389,7 @@ public sealed class SummaryWorkerTests
 
     private sealed class TestSubtitleProvider : ISubtitleProvider
     {
+        public int CallCount { get; private set; }
         private readonly SubtitleResult? _result;
         private readonly Exception? _exception;
 
@@ -276,6 +405,7 @@ public sealed class SummaryWorkerTests
 
         public Task<SubtitleResult> GetAutoSubtitlesAsync(string videoUrl, CancellationToken cancellationToken)
         {
+            CallCount++;
             if (_exception is not null)
             {
                 return Task.FromException<SubtitleResult>(_exception);
@@ -287,6 +417,7 @@ public sealed class SummaryWorkerTests
 
     private sealed class TestAiSummaryProvider : IAiSummaryProvider
     {
+        public int CallCount { get; private set; }
         private readonly SummaryResult? _result;
         private readonly Exception? _exception;
 
@@ -302,12 +433,36 @@ public sealed class SummaryWorkerTests
 
         public Task<SummaryResult> GenerateSummaryAsync(string subtitleText, string? language, CancellationToken cancellationToken)
         {
+            CallCount++;
             if (_exception is not null)
             {
                 return Task.FromException<SummaryResult>(_exception);
             }
 
             return Task.FromResult(_result!);
+        }
+    }
+
+    private sealed class TestNotifier : ITelegramNotifier
+    {
+        private readonly Exception? _exception;
+
+        public TestNotifier(Exception? exception = null)
+        {
+            _exception = exception;
+        }
+
+        public List<(long ChatId, string Text)> Messages { get; } = [];
+
+        public Task SendMessageAsync(long chatId, string text, CancellationToken cancellationToken)
+        {
+            if (_exception is not null)
+            {
+                return Task.FromException(_exception);
+            }
+
+            Messages.Add((chatId, text));
+            return Task.CompletedTask;
         }
     }
 

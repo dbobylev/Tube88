@@ -23,6 +23,7 @@ public sealed class PostgresRequestRepositoryTests
 
         var requestId = await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
+            telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-123",
@@ -39,6 +40,7 @@ public sealed class PostgresRequestRepositoryTests
         Assert.Equal("Pending", request.Status);
         Assert.Equal("trace-123", request.TraceId);
         Assert.Equal("dQw4w9WgXcQ", request.VideoId);
+        Assert.Equal(2001, request.TelegramChatId);
         Assert.Equal(2, events.Count);
         Assert.Contains(events, x => x.EventType == "RequestCreated");
         Assert.Contains(events, x => x.EventType == "WorkerQueued");
@@ -60,6 +62,7 @@ public sealed class PostgresRequestRepositoryTests
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
         var requestId = await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
+            telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-123",
@@ -70,6 +73,7 @@ public sealed class PostgresRequestRepositoryTests
         Assert.NotNull(workItem);
         Assert.Equal(requestId, workItem!.Id);
         Assert.Equal("Pending", workItem.PreviousStatus);
+        Assert.Equal(2001, workItem.TelegramChatId);
 
         await using var verifyContext = new AppDbContext(options);
         var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
@@ -100,6 +104,7 @@ public sealed class PostgresRequestRepositoryTests
 
             var requestId = await creator.CreatePendingRequestAsync(
                 telegramUserId: 1001,
+                telegramChatId: 2001,
                 videoUrl: "https://youtu.be/dQw4w9WgXcQ",
                 videoId: "dQw4w9WgXcQ",
                 traceId: "trace-123",

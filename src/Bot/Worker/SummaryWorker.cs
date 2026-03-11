@@ -2,6 +2,7 @@ using Bot.Logging;
 using Bot.Persistence;
 using Bot.Subtitles;
 using Bot.Summary;
+using Bot.Telegram;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
@@ -15,6 +16,7 @@ public class SummaryWorker : BackgroundService
     private readonly IRequestRepository _requestRepository;
     private readonly ISubtitleProvider _subtitleProvider;
     private readonly IAiSummaryProvider _aiSummaryProvider;
+    private readonly ITelegramNotifier _telegramNotifier;
     private readonly ITraceLogger _traceLogger;
     private readonly ISystemClock _clock;
     private readonly IOptions<WorkerOptions> _options;
@@ -23,6 +25,7 @@ public class SummaryWorker : BackgroundService
         IRequestRepository requestRepository,
         ISubtitleProvider subtitleProvider,
         IAiSummaryProvider aiSummaryProvider,
+        ITelegramNotifier telegramNotifier,
         ITraceLogger traceLogger,
         ISystemClock clock,
         IOptions<WorkerOptions> options)
@@ -30,6 +33,7 @@ public class SummaryWorker : BackgroundService
         _requestRepository = requestRepository;
         _subtitleProvider = subtitleProvider;
         _aiSummaryProvider = aiSummaryProvider;
+        _telegramNotifier = telegramNotifier;
         _traceLogger = traceLogger;
         _clock = clock;
         _options = options;
@@ -128,82 +132,28 @@ public class SummaryWorker : BackgroundService
 
         try
         {
-            await _traceLogger.InfoAsync(
-                component: Component,
-                message: "subtitle_fetch_started",
-                traceId: request.TraceId,
-                requestId: request.Id,
-                details: new { request.VideoId },
-                cancellationToken: cancellationToken);
+            var content = await _requestRepository.GetSummaryContentAsync(request.Id, cancellationToken);
+            if (content is null)
+            {
+                content = await GenerateSummaryAsync(request, cancellationToken);
+            }
+            else
+            {
+                await _traceLogger.InfoAsync(
+                    component: Component,
+                    message: "summary_reused_for_delivery",
+                    traceId: request.TraceId,
+                    requestId: request.Id,
+                    details: new
+                    {
+                        request.VideoId,
+                        request.TelegramChatId,
+                        summaryLength = content.SummaryText.Length
+                    },
+                    cancellationToken: cancellationToken);
+            }
 
-            var subtitleResult = await _subtitleProvider.GetAutoSubtitlesAsync(request.VideoUrl, cancellationToken);
-
-            await _traceLogger.InfoAsync(
-                component: Component,
-                message: "subtitle_fetch_completed",
-                traceId: request.TraceId,
-                requestId: request.Id,
-                details: new
-                {
-                    subtitleResult.Language,
-                    subtitleResult.Source,
-                    subtitleLength = subtitleResult.Text.Length
-                },
-                cancellationToken: cancellationToken);
-
-            await _traceLogger.InfoAsync(
-                component: Component,
-                message: "summary_generation_started",
-                traceId: request.TraceId,
-                requestId: request.Id,
-                details: new
-                {
-                    subtitleResult.Language,
-                    subtitleLength = subtitleResult.Text.Length
-                },
-                cancellationToken: cancellationToken);
-
-            var summaryResult = await _aiSummaryProvider.GenerateSummaryAsync(
-                subtitleResult.Text,
-                subtitleResult.Language,
-                cancellationToken);
-
-            await _traceLogger.InfoAsync(
-                component: Component,
-                message: "summary_generation_completed",
-                traceId: request.TraceId,
-                requestId: request.Id,
-                details: new
-                {
-                    summaryResult.Model,
-                    summaryResult.Provider,
-                    summaryResult.PromptVersion,
-                    summaryLength = summaryResult.SummaryText.Length
-                },
-                cancellationToken: cancellationToken);
-
-            await _requestRepository.SaveCompletedResultAsync(
-                request.Id,
-                request.TraceId,
-                new SummaryContentData(
-                    subtitleResult.Text,
-                    summaryResult.SummaryText,
-                    subtitleResult.Language,
-                    subtitleResult.Source),
-                cancellationToken);
-
-            await _traceLogger.InfoAsync(
-                component: Component,
-                message: "request_completed",
-                traceId: request.TraceId,
-                requestId: request.Id,
-                details: new
-                {
-                    subtitleResult.Language,
-                    subtitleResult.Source,
-                    summaryResult.Provider
-                },
-                cancellationToken: cancellationToken);
+            await DeliverSummaryAsync(request, content, options, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -240,6 +190,150 @@ public class SummaryWorker : BackgroundService
                 requestId: request.Id,
                 details: new { errorCode = "worker.unexpected_error", stage = "worker" },
                 cancellationToken: cancellationToken);
+        }
+    }
+
+    private async Task<SummaryContentData> GenerateSummaryAsync(
+        SummaryRequestWorkItem request,
+        CancellationToken cancellationToken)
+    {
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "subtitle_fetch_started",
+            traceId: request.TraceId,
+            requestId: request.Id,
+            details: new { request.VideoId },
+            cancellationToken: cancellationToken);
+
+        var subtitleResult = await _subtitleProvider.GetAutoSubtitlesAsync(request.VideoUrl, cancellationToken);
+
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "subtitle_fetch_completed",
+            traceId: request.TraceId,
+            requestId: request.Id,
+            details: new
+            {
+                subtitleResult.Language,
+                subtitleResult.Source,
+                subtitleLength = subtitleResult.Text.Length
+            },
+            cancellationToken: cancellationToken);
+
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "summary_generation_started",
+            traceId: request.TraceId,
+            requestId: request.Id,
+            details: new
+            {
+                subtitleResult.Language,
+                subtitleLength = subtitleResult.Text.Length
+            },
+            cancellationToken: cancellationToken);
+
+        var summaryResult = await _aiSummaryProvider.GenerateSummaryAsync(
+            subtitleResult.Text,
+            subtitleResult.Language,
+            cancellationToken);
+
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "summary_generation_completed",
+            traceId: request.TraceId,
+            requestId: request.Id,
+            details: new
+            {
+                summaryResult.Model,
+                summaryResult.Provider,
+                summaryResult.PromptVersion,
+                summaryLength = summaryResult.SummaryText.Length
+            },
+            cancellationToken: cancellationToken);
+
+        var content = new SummaryContentData(
+            subtitleResult.Text,
+            summaryResult.SummaryText,
+            subtitleResult.Language,
+            subtitleResult.Source);
+
+        await _requestRepository.SaveGeneratedSummaryAsync(
+            request.Id,
+            request.TraceId,
+            content,
+            cancellationToken);
+
+        return content;
+    }
+
+    private async Task DeliverSummaryAsync(
+        SummaryRequestWorkItem request,
+        SummaryContentData content,
+        WorkerOptions options,
+        CancellationToken cancellationToken)
+    {
+        var messages = TelegramSummaryMessageBuilder.BuildMessages(request.Id, content.SummaryText);
+
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "delivery_started",
+            traceId: request.TraceId,
+            requestId: request.Id,
+            details: new
+            {
+                request.VideoId,
+                request.TelegramChatId,
+                messageCount = messages.Count
+            },
+            cancellationToken: cancellationToken);
+
+        try
+        {
+            foreach (var message in messages)
+            {
+                await _telegramNotifier.SendMessageAsync(request.TelegramChatId, message, cancellationToken);
+            }
+
+            await _requestRepository.MarkCompletedAsync(
+                request.Id,
+                request.TraceId,
+                messages.Count,
+                cancellationToken);
+
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "delivery_succeeded",
+                traceId: request.TraceId,
+                requestId: request.Id,
+                details: new
+                {
+                    request.VideoId,
+                    request.TelegramChatId,
+                    messageCount = messages.Count
+                },
+                cancellationToken: cancellationToken);
+
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "request_completed",
+                traceId: request.TraceId,
+                requestId: request.Id,
+                details: new
+                {
+                    content.Language,
+                    content.SubtitleSource,
+                    request.TelegramChatId,
+                    messageCount = messages.Count
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await HandleDeliveryExceptionAsync(request, ex, options, cancellationToken);
         }
     }
 
@@ -411,6 +505,66 @@ public class SummaryWorker : BackgroundService
             {
                 errorCode = MapAiErrorCode(exception.Code),
                 stage = "summary"
+            },
+            cancellationToken: cancellationToken);
+    }
+
+    private async Task HandleDeliveryExceptionAsync(
+        SummaryRequestWorkItem request,
+        Exception exception,
+        WorkerOptions options,
+        CancellationToken cancellationToken)
+    {
+        if (TryGetRetry(request.RetryCount, options, out var retryCount, out var nextRetryAt))
+        {
+            await _requestRepository.ScheduleRetryAsync(
+                request.Id,
+                request.TraceId,
+                errorCode: "delivery.telegram_send_failed",
+                errorMessage: LimitErrorMessage(exception.Message),
+                retryCount: retryCount,
+                nextRetryAt: nextRetryAt,
+                cancellationToken: cancellationToken);
+
+            await _traceLogger.ErrorAsync(
+                component: Component,
+                message: "delivery_failed",
+                exception: exception,
+                traceId: request.TraceId,
+                requestId: request.Id,
+                details: new
+                {
+                    request.VideoId,
+                    request.TelegramChatId,
+                    errorCode = "delivery.telegram_send_failed",
+                    retryCount,
+                    nextRetryAt
+                },
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        await _requestRepository.MarkFailedAsync(
+            request.Id,
+            request.TraceId,
+            errorCode: "delivery.telegram_send_failed",
+            errorMessage: LimitErrorMessage(exception.Message),
+            retryCount: request.RetryCount,
+            lastModelError: null,
+            cancellationToken: cancellationToken);
+
+        await _traceLogger.ErrorAsync(
+            component: Component,
+            message: "delivery_failed",
+            exception: exception,
+            traceId: request.TraceId,
+            requestId: request.Id,
+            details: new
+            {
+                request.VideoId,
+                request.TelegramChatId,
+                errorCode = "delivery.telegram_send_failed",
+                retryCount = request.RetryCount
             },
             cancellationToken: cancellationToken);
     }

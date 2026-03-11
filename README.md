@@ -41,13 +41,13 @@
 - [AI Handoff](docs/ai-handoff.md)
 - [State Machine](docs/state-machine.md)
 
-## Module 1: Telegram Intake + DB Request
-Реализован первый модуль:
+## Implemented MVP Flow
+Реализованы intake, worker pipeline и финальная доставка результата:
 1. Telegram long polling (`src/Bot`).
 2. Валидация YouTube URL и извлечение `video_id`.
-3. Создание записи в `summary_requests` со статусом `Pending`.
-4. Запись событий `RequestCreated` и `WorkerQueued` в `request_events`.
-5. Логирование в JSON-формате с полями `traceId`, `requestId`, `videoId`.
+3. Создание записи в `summary_requests` со статусом `Pending` и сохранением `telegram_user_id` + `telegram_chat_id`.
+4. Worker извлекает авто-субтитры, генерирует саммари и сохраняет результат в `summary_contents`.
+5. Готовое саммари отправляется обратно в Telegram, а `Completed` выставляется только после успешной доставки (`DeliverySucceeded`).
 
 ## Environment Variables
 - `TELEGRAM_BOT_TOKEN` (required)
@@ -123,8 +123,10 @@ dotnet test YoutubeSummary.sln
 ## Current Behavior
 1. Валидный YouTube URL:
    - пользователю отправляется подтверждение с `RequestId`;
-   - в БД создается `summary_requests` со статусом `Pending`;
-   - в `request_events` создаются `RequestCreated` и `WorkerQueued`.
+   - в БД создается `summary_requests` со статусом `Pending` и полем `telegram_chat_id`;
+   - worker сохраняет субтитры и саммари в `summary_contents`;
+   - итоговое саммари отправляется в Telegram;
+   - статус `Completed` выставляется только после события `DeliverySucceeded`.
 2. Невалидный URL:
    - бот отправляет сообщение о некорректной ссылке;
    - запись в БД не создается.
