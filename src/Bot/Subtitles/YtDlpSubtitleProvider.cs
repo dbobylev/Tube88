@@ -32,6 +32,7 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
         var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds <= 0 ? 120 : options.TimeoutSeconds);
         var tempDir = Path.Combine(Path.GetTempPath(), $"yt-dlp-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
+        ProcessExecutionResult? processResult = null;
 
         try
         {
@@ -50,10 +51,9 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                 },
                 cancellationToken: cancellationToken);
 
-            ProcessExecutionResult result;
             try
             {
-                result = await _processRunner.RunAsync(options.BinaryPath, args, timeout, cancellationToken);
+                processResult = await _processRunner.RunAsync(options.BinaryPath, args, timeout, cancellationToken);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -69,6 +69,14 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                     SubtitleErrorCode.ExternalToolFailed,
                     "yt-dlp execution failed to start or complete.",
                     ex);
+            }
+
+            var result = processResult;
+            if (result is null)
+            {
+                throw new SubtitleProviderException(
+                    SubtitleErrorCode.ExternalToolFailed,
+                    "yt-dlp execution did not return process result.");
             }
 
             var combinedOutput = $"{result.StandardError}\n{result.StandardOutput}";
@@ -125,7 +133,15 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                 message: "yt_dlp_failed",
                 exception: ex,
                 traceId: traceId,
-                details: new { ex.Code, videoUrl },
+                details: new
+                {
+                    ex.Code,
+                    videoUrl,
+                    exitCode = processResult?.ExitCode,
+                    timedOut = processResult?.TimedOut,
+                    stdOut = TrimForLog(processResult?.StandardOutput),
+                    stdErr = TrimForLog(processResult?.StandardError)
+                },
                 cancellationToken: cancellationToken);
             throw;
         }
