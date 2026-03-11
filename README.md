@@ -57,7 +57,7 @@
 - `HTTP_TIMEOUT_SECONDS` (optional, default: `60`)
 - `YtDlp__BinaryPath` (optional, default: `yt-dlp`)
 - `YtDlp__TimeoutSeconds` (optional, default: `120`)
-- `YtDlp__PreferredLanguages__0..N` (optional, default: `ru.*`, `en.*`, `*`)
+- `YtDlp__PreferredLanguages__0..N` (optional, default: `ru`)
 - `Ollama__BaseUrl` (required in LAN setup, example: `http://192.168.1.10:11434`)
 - `Ollama__Model` (optional, default: `llama3.1:8b`)
 - `Ollama__TimeoutSeconds` (optional, default: `120`)

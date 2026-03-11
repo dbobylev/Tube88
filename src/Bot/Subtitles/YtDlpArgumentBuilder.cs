@@ -2,6 +2,8 @@ namespace Bot.Subtitles;
 
 public static class YtDlpArgumentBuilder
 {
+    private const string AnyLanguage = "all";
+
     public static IReadOnlyList<string> Build(
         string videoUrl,
         string outputTemplate,
@@ -24,6 +26,7 @@ public static class YtDlpArgumentBuilder
         [
             "--skip-download",
             "--write-auto-subs",
+            "--js-runtimes", "node",
             "--sub-langs", languageFilter,
             "--sub-format", "srv1",
             "--output", outputTemplate,
@@ -35,14 +38,29 @@ public static class YtDlpArgumentBuilder
     {
         if (preferredLanguages is null || preferredLanguages.Count == 0)
         {
-            return "*";
+            return AnyLanguage;
         }
 
         var filtered = preferredLanguages
             .Where(static x => !string.IsNullOrWhiteSpace(x))
-            .Select(static x => x.Trim())
+            .Select(static x => NormalizeLanguageSelector(x.Trim()))
             .ToArray();
 
-        return filtered.Length == 0 ? "*" : string.Join(',', filtered);
+        if (filtered.Length == 0)
+        {
+            return AnyLanguage;
+        }
+
+        if (filtered.Any(static x => x.Equals(AnyLanguage, StringComparison.OrdinalIgnoreCase)))
+        {
+            return AnyLanguage;
+        }
+
+        return string.Join(',', filtered);
+    }
+
+    private static string NormalizeLanguageSelector(string language)
+    {
+        return language == "*" ? AnyLanguage : language;
     }
 }

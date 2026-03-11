@@ -16,8 +16,10 @@ public sealed class YtDlpArgumentBuilderTests
             [
                 "--skip-download",
                 "--write-auto-subs",
+                "--js-runtimes",
+                "node",
                 "--sub-langs",
-                "ru.*,en.*,*",
+                "all",
                 "--sub-format",
                 "srv1",
                 "--output",
@@ -38,6 +40,6 @@ public sealed class YtDlpArgumentBuilderTests
         var index = Array.IndexOf(args.ToArray(), "--sub-langs");
 
         Assert.True(index >= 0);
-        Assert.Equal("*", args[index + 1]);
+        Assert.Equal("all", args[index + 1]);
     }
 }

@@ -14,7 +14,7 @@ RUN rm -rf src/Bot/bin src/Bot/obj \
 FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS runtime
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 ca-certificates curl ffmpeg \
+    && apt-get install -y --no-install-recommends python3 nodejs ca-certificates curl ffmpeg \
     && curl -fL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" -o /usr/local/bin/yt-dlp \
     && chmod a+rx /usr/local/bin/yt-dlp \
     && yt-dlp --version \
