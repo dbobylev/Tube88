@@ -1,0 +1,69 @@
+using Bot.Summary;
+using Microsoft.Extensions.Configuration;
+
+namespace Bot.Tests;
+
+public sealed class ConfigurationLoadingTests
+{
+    [Fact]
+    public void AppSettingsFromConfiguration_ReadsValuesFromConfiguration()
+    {
+        var path = CreateDotEnvFile(
+            """
+            TELEGRAM_BOT_TOKEN=token
+            POSTGRES_CONNECTION_STRING=Host=db
+            TELEGRAM_POLL_TIMEOUT_SECONDS=45
+            POLL_ERROR_DELAY_SECONDS=5
+            HTTP_TIMEOUT_SECONDS=90
+            """);
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(Bot.Configuration.DotEnvLoader.Load(path))
+            .Build();
+
+        var settings = AppSettings.FromConfiguration(configuration);
+
+        Assert.Equal("token", settings.TelegramBotToken);
+        Assert.Equal("Host=db", settings.PostgresConnectionString);
+        Assert.Equal(45, settings.PollTimeoutSeconds);
+        Assert.Equal(5, settings.PollErrorDelaySeconds);
+        Assert.Equal(90, settings.HttpTimeoutSeconds);
+    }
+
+    [Fact]
+    public void OllamaOptions_Bind_UsesDotEnvStyleKeys()
+    {
+        var path = CreateDotEnvFile(
+            """
+            Ollama__BaseUrl=http://10.0.0.5:11434
+            Ollama__Model=llama3.2:3b
+            Ollama__TimeoutSeconds=180
+            Ollama__Temperature=0.4
+            Ollama__MaxInputBytes=65536
+            Ollama__RetryCount=4
+            Ollama__RetryBaseDelayMs=750
+            """);
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(Bot.Configuration.DotEnvLoader.Load(path))
+            .Build();
+
+        var options = new OllamaOptions();
+        configuration.GetSection("Ollama").Bind(options);
+
+        Assert.Equal("http://10.0.0.5:11434", options.BaseUrl);
+        Assert.Equal("llama3.2:3b", options.Model);
+        Assert.Equal(180, options.TimeoutSeconds);
+        Assert.Equal(0.4d, options.Temperature);
+        Assert.Equal(65_536, options.MaxInputBytes);
+        Assert.Equal(4, options.RetryCount);
+        Assert.Equal(750, options.RetryBaseDelayMs);
+    }
+
+    private static string CreateDotEnvFile(string content)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.env");
+        File.WriteAllText(path, content.ReplaceLineEndings(Environment.NewLine));
+        return path;
+    }
+}

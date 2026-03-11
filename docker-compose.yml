@@ -17,6 +17,8 @@ services:
     build:
       context: .
       dockerfile: src/Bot/Dockerfile
+    env_file:
+      - .env
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       POSTGRES_CONNECTION_STRING: Host=postgres;Port=5432;Database=youtubesummary;Username=postgres;Password=postgres

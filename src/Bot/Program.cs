@@ -1,4 +1,5 @@
 using Bot;
+using Bot.Configuration;
 using Bot.Logging;
 using Bot.Persistence;
 using Bot.Summary;
@@ -6,11 +7,11 @@ using Bot.Subtitles;
 using Bot.Telegram;
 using Bot.Worker;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Telegram.Bot;
 
-var settings = AppSettings.FromEnvironment();
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, args) =>
 {
@@ -19,6 +20,10 @@ Console.CancelKeyPress += (_, args) =>
 };
 
 var builder = Host.CreateApplicationBuilder(args);
+var dotEnvPath = Path.Combine(builder.Environment.ContentRootPath, ".env");
+builder.Configuration.AddInMemoryCollection(DotEnvLoader.Load(dotEnvPath));
+
+var settings = AppSettings.FromConfiguration(builder.Configuration);
 builder.Services.AddSingleton(settings);
 builder.Services.AddDbContextFactory<AppDbContext>(options =>
     options.UseNpgsql(settings.PostgresConnectionString));

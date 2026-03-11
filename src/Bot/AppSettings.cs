@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Configuration;
+
 namespace Bot;
 
 public sealed class AppSettings
@@ -10,19 +12,28 @@ public sealed class AppSettings
 
     public static AppSettings FromEnvironment()
     {
+        var configuration = new ConfigurationBuilder()
+            .AddEnvironmentVariables()
+            .Build();
+
+        return FromConfiguration(configuration);
+    }
+
+    public static AppSettings FromConfiguration(IConfiguration configuration)
+    {
         return new AppSettings
         {
-            TelegramBotToken = Require("TELEGRAM_BOT_TOKEN"),
-            PostgresConnectionString = Require("POSTGRES_CONNECTION_STRING"),
-            PollTimeoutSeconds = ParseInt("TELEGRAM_POLL_TIMEOUT_SECONDS", 30),
-            PollErrorDelaySeconds = ParseInt("POLL_ERROR_DELAY_SECONDS", 3),
-            HttpTimeoutSeconds = ParseInt("HTTP_TIMEOUT_SECONDS", 60)
+            TelegramBotToken = Require(configuration, "TELEGRAM_BOT_TOKEN"),
+            PostgresConnectionString = Require(configuration, "POSTGRES_CONNECTION_STRING"),
+            PollTimeoutSeconds = ParseInt(configuration, "TELEGRAM_POLL_TIMEOUT_SECONDS", 30),
+            PollErrorDelaySeconds = ParseInt(configuration, "POLL_ERROR_DELAY_SECONDS", 3),
+            HttpTimeoutSeconds = ParseInt(configuration, "HTTP_TIMEOUT_SECONDS", 60)
         };
     }
 
-    private static string Require(string name)
+    private static string Require(IConfiguration configuration, string name)
     {
-        var value = Environment.GetEnvironmentVariable(name);
+        var value = configuration[name];
         if (string.IsNullOrWhiteSpace(value))
         {
             throw new InvalidOperationException($"Environment variable '{name}' is required.");
@@ -31,9 +42,9 @@ public sealed class AppSettings
         return value;
     }
 
-    private static int ParseInt(string name, int fallback)
+    private static int ParseInt(IConfiguration configuration, string name, int fallback)
     {
-        var value = Environment.GetEnvironmentVariable(name);
+        var value = configuration[name];
         if (string.IsNullOrWhiteSpace(value))
         {
             return fallback;
