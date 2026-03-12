@@ -16,12 +16,8 @@ public static class SummaryPromptBuilder
         return
             $"""
              You are an assistant that summarizes long video transcripts.
-             Output language: {outputLanguage}.
-             Keep the summary concise and fact-based. Do not invent facts not present in transcript.
-
-             Return plain text with sections:
-             1) Key points (5-10 bullets)
-             2) Conclusions (2-4 bullets)
+             Output language: Russian.
+             Keep the full summary concise and fact-based. Do not invent facts not present in transcript.
 
              Transcript:
              {transcript}
