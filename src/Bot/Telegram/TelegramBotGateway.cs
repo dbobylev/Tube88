@@ -26,8 +26,8 @@ public sealed class TelegramBotGateway : ITelegramUpdateSource, ITelegramNotifie
             .ToArray();
     }
 
-    public Task SendMessageAsync(long chatId, string text, CancellationToken cancellationToken)
+    public Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
     {
-        return _sdkClient.SendMessageAsync(chatId, text, cancellationToken);
+        return _sdkClient.SendMessageAsync(chatId, message, cancellationToken);
     }
 }

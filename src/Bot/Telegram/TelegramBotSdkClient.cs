@@ -26,8 +26,22 @@ public sealed class TelegramBotSdkClient : ITelegramSdkClient
         return updates;
     }
 
-    public async Task SendMessageAsync(long chatId, string text, CancellationToken cancellationToken)
+    public async Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
     {
-        await _client.SendMessage(chatId, text, cancellationToken: cancellationToken);
+        if (message.ParseMode == ParseMode.None)
+        {
+            await _client.SendMessage(
+                chatId,
+                message.Text,
+                cancellationToken: cancellationToken);
+
+            return;
+        }
+
+        await _client.SendMessage(
+            chatId,
+            message.Text,
+            parseMode: message.ParseMode,
+            cancellationToken: cancellationToken);
     }
 }

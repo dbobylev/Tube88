@@ -1,6 +1,7 @@
 using Bot.Persistence;
 using Bot.Telegram;
 using Bot.Logging;
+using Telegram.Bot.Types.Enums;
 
 namespace Bot.Tests;
 
@@ -32,7 +33,8 @@ public sealed class TelegramBotRunnerTests
 
         Assert.Equal(1, repository.CreatePendingCalls);
         Assert.Single(notifier.Messages);
-        Assert.Contains("RequestId", notifier.Messages[0].Text, StringComparison.Ordinal);
+        Assert.Contains("RequestId", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
 
         var saved = repository.LastSaved!;
         Assert.Equal(1001, saved.TelegramUserId);
@@ -69,7 +71,8 @@ public sealed class TelegramBotRunnerTests
 
         Assert.Equal(0, repository.CreatePendingCalls);
         Assert.Single(notifier.Messages);
-        Assert.Contains("корректную ссылку", notifier.Messages[0].Text, StringComparison.Ordinal);
+        Assert.Contains("корректную ссылку", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
         Assert.Contains(traceLogger.Entries, x => x.Message == "invalid_youtube_url");
     }
 
@@ -100,11 +103,11 @@ public sealed class TelegramBotRunnerTests
 
     private sealed class TestNotifier : ITelegramNotifier
     {
-        public List<(long ChatId, string Text)> Messages { get; } = [];
+        public List<(long ChatId, TelegramOutgoingMessage Message)> Messages { get; } = [];
 
-        public Task SendMessageAsync(long chatId, string text, CancellationToken cancellationToken)
+        public Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
         {
-            Messages.Add((chatId, text));
+            Messages.Add((chatId, message));
             return Task.CompletedTask;
         }
     }

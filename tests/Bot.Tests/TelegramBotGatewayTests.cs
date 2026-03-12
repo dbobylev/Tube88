@@ -1,5 +1,6 @@
 using Bot.Telegram;
 using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
 
 namespace Bot.Tests;
 
@@ -45,11 +46,13 @@ public sealed class TelegramBotGatewayTests
     {
         var sdk = new FakeSdkClient();
         var gateway = new TelegramBotGateway(sdk);
+        var message = TelegramOutgoingMessage.MarkdownV2("*hello*");
 
-        await gateway.SendMessageAsync(5001, "hello", CancellationToken.None);
+        await gateway.SendMessageAsync(5001, message, CancellationToken.None);
 
         Assert.Equal(5001, sdk.LastSentChatId);
-        Assert.Equal("hello", sdk.LastSentText);
+        Assert.Equal("*hello*", sdk.LastSentMessage?.Text);
+        Assert.Equal(ParseMode.MarkdownV2, sdk.LastSentMessage?.ParseMode);
     }
 
     private sealed class FakeSdkClient : ITelegramSdkClient
@@ -58,7 +61,7 @@ public sealed class TelegramBotGatewayTests
         public long? LastOffset { get; private set; }
         public int LastTimeoutSeconds { get; private set; }
         public long LastSentChatId { get; private set; }
-        public string? LastSentText { get; private set; }
+        public TelegramOutgoingMessage? LastSentMessage { get; private set; }
 
         public Task<IReadOnlyList<Update>> GetUpdatesAsync(long? offset, int timeoutSeconds, CancellationToken cancellationToken)
         {
@@ -67,10 +70,10 @@ public sealed class TelegramBotGatewayTests
             return Task.FromResult(Updates);
         }
 
-        public Task SendMessageAsync(long chatId, string text, CancellationToken cancellationToken)
+        public Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
         {
             LastSentChatId = chatId;
-            LastSentText = text;
+            LastSentMessage = message;
             return Task.CompletedTask;
         }
     }

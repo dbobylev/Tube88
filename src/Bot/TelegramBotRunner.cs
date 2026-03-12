@@ -82,7 +82,7 @@ public sealed class TelegramBotRunner
         {
             await _notifier.SendMessageAsync(
                 message.ChatId,
-                "Пожалуйста, пришлите корректную ссылку на YouTube-видео.",
+                TelegramOutgoingMessage.PlainText("Пожалуйста, пришлите корректную ссылку на YouTube-видео."),
                 cancellationToken);
 
             await _traceLogger.InfoAsync(
@@ -122,7 +122,7 @@ public sealed class TelegramBotRunner
 
         await _notifier.SendMessageAsync(
             message.ChatId,
-            $"Задача принята. RequestId: {requestId}",
+            TelegramOutgoingMessage.PlainText($"Задача принята. RequestId: {requestId}"),
             cancellationToken);
     }
 }

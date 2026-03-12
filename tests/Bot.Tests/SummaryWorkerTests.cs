@@ -7,6 +7,7 @@ using Bot.Worker;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Telegram.Bot.Types.Enums;
 
 namespace Bot.Tests;
 
@@ -77,7 +78,8 @@ public sealed class SummaryWorkerTests
         Assert.Equal("auto", content.SubtitleSource);
         Assert.Single(notifier.Messages);
         Assert.Equal(2001, notifier.Messages[0].ChatId);
-        Assert.Contains("Саммари готово", notifier.Messages[0].Text, StringComparison.Ordinal);
+        Assert.Contains("Саммари готово", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Equal(ParseMode.MarkdownV2, notifier.Messages[0].Message.ParseMode);
         Assert.Contains("WorkerPicked", events);
         Assert.Contains("SubtitlesFetched", events);
         Assert.Contains("SummaryGenerated", events);
@@ -452,16 +454,16 @@ public sealed class SummaryWorkerTests
             _exception = exception;
         }
 
-        public List<(long ChatId, string Text)> Messages { get; } = [];
+        public List<(long ChatId, TelegramOutgoingMessage Message)> Messages { get; } = [];
 
-        public Task SendMessageAsync(long chatId, string text, CancellationToken cancellationToken)
+        public Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
         {
             if (_exception is not null)
             {
                 return Task.FromException(_exception);
             }
 
-            Messages.Add((chatId, text));
+            Messages.Add((chatId, message));
             return Task.CompletedTask;
         }
     }

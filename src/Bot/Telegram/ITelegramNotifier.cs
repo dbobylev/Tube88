@@ -2,5 +2,5 @@ namespace Bot.Telegram;
 
 public interface ITelegramNotifier
 {
-    Task SendMessageAsync(long chatId, string text, CancellationToken cancellationToken);
+    Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken);
 }
