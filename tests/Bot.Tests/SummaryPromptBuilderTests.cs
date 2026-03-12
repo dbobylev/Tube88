@@ -5,28 +5,21 @@ namespace Bot.Tests;
 public sealed class SummaryPromptBuilderTests
 {
     [Fact]
-    public void Build_UsesRussianOutputLanguage_WhenLanguageIsRu()
+    public void Build_AlwaysRequestsRussianOutput()
     {
-        var prompt = SummaryPromptBuilder.Build("Текст субтитров", "ru");
+        var prompt = SummaryPromptBuilder.Build("Subtitle text");
 
-        Assert.Contains("Output language: Russian.", prompt, StringComparison.Ordinal);
-        Assert.Contains("Key points", prompt, StringComparison.Ordinal);
-        Assert.Contains("Conclusions", prompt, StringComparison.Ordinal);
+        Assert.Contains("Всегда отвечай на русском языке", prompt, StringComparison.Ordinal);
+        Assert.Contains("Ключевые тезисы", prompt, StringComparison.Ordinal);
+        Assert.Contains("Вывод", prompt, StringComparison.Ordinal);
+        Assert.Contains("Subtitle text", prompt, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Build_UsesEnglishOutputLanguage_WhenLanguageIsEn()
+    public void Build_ThrowsArgumentException_WhenTranscriptIsBlank()
     {
-        var prompt = SummaryPromptBuilder.Build("Subtitle text", "en");
+        var ex = Assert.Throws<ArgumentException>(() => SummaryPromptBuilder.Build(" "));
 
-        Assert.Contains("Output language: English.", prompt, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Build_UsesMixedLanguageRule_WhenLanguageIsMixed()
-    {
-        var prompt = SummaryPromptBuilder.Build("Mixed transcript", "mixed");
-
-        Assert.Contains("dominant language", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("transcript", ex.ParamName);
     }
 }

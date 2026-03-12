@@ -11,8 +11,8 @@
 1. Telegram-бот: принимает ссылку и возвращает готовый ответ.
 2. PostgreSQL: хранит запросы, статусы обработки и результаты.
 3. Worker: обрабатывает очередь задач и координирует пайплайн.
-4. Subtitle service: извлекает авто-сгенерированные субтитры через `yt-dlp`.
-5. AI summary service: генерирует саммари на основе транскрипта (контекст до 256KB).
+4. Subtitle service: через `yt-dlp` сначала определяет original auto-subtitle track, потом скачивает exact selector этого трека.
+5. AI summary service: генерирует саммари на основе транскрипта (контекст до 256KB) и всегда возвращает ответ пользователю на русском.
 6. Delivery service: отправляет ответ пользователю в Telegram.
 7. Trace logging: детально логирует каждый этап по `traceId`.
 
@@ -27,7 +27,8 @@
 ## Особенности домена
 1. Основной тип контента: интервью и подкасты на русском и английском.
 2. Обычно отсутствуют готовые субтитры, поэтому приоритет на авто-субтитры.
-3. Типичная длина видео: от 30 минут до нескольких часов.
+3. Язык субтитров заранее неизвестен: система сначала делает `yt-dlp --list-subs`, выбирает original track (`*-orig` / `Original`) и только потом скачивает exact auto-subtitles.
+4. Типичная длина видео: от 30 минут до нескольких часов.
 
 ## Поведение при недоступной модели
 1. Если модель временно недоступна, пользователю отправляется сообщение: `Модель отключена, нужно подождать`.
@@ -57,7 +58,6 @@
 - `HTTP_TIMEOUT_SECONDS` (optional, default: `60`)
 - `YtDlp__BinaryPath` (optional, default: `yt-dlp`)
 - `YtDlp__TimeoutSeconds` (optional, default: `120`)
-- `YtDlp__PreferredLanguages__0..N` (optional, default: `ru`)
 - `Ollama__BaseUrl` (required in LAN setup, example: `http://192.168.1.10:11434`)
 - `Ollama__Model` (optional, default: `llama3.1:8b`)
 - `Ollama__TimeoutSeconds` (optional, default: `120`)
@@ -92,6 +92,16 @@ dotnet run --project src/Bot/Bot.csproj
 ```
 
 При старте приложения EF Core автоматически применяет миграции (`Database.MigrateAsync()`).
+
+## Subtitle Retrieval
+1. Сервис запускает `yt-dlp --list-subs <videoUrl>`.
+2. Из вывода выбирается exact original subtitle selector, например `ru-orig` или `en-orig`.
+3. Если original track не найден, запрос завершается ошибкой `NoSubtitles` без fallback на `ru`/`en`.
+4. После выбора selector сервис скачивает только этот трек через `--write-auto-subs --sub-langs <selector> --sub-format srv1`.
+
+## Summary Language
+1. Язык саммари не конфигурируется.
+2. Независимо от языка оригинальных субтитров итоговый prompt требует ответ на русском.
 
 ## EF Migrations
 Создать новую миграцию:

@@ -2,36 +2,24 @@ namespace Bot.Summary;
 
 public static class SummaryPromptBuilder
 {
-    public const string PromptVersion = "v1";
+    public const string PromptVersion = "v2";
 
-    public static string Build(string transcript, string? language)
+    public static string Build(string transcript)
     {
         if (string.IsNullOrWhiteSpace(transcript))
         {
             throw new ArgumentException("Transcript text is required.", nameof(transcript));
         }
 
-        var outputLanguage = ResolveOutputLanguage(language);
-
         return
             $"""
-             You are an assistant that summarizes long video transcripts.
-             Output language: Russian.
-             Keep the full summary concise and fact-based. Do not invent facts not present in transcript.
-
-             Transcript:
+             Ты делаешь резюме длинных видеотранскриптов.
+             Всегда отвечай на русском языке, даже если исходный транскрипт на другом языке.
+             Пиши подробно, по фактам и не добавляй сведения, которых нет в транскрипте.
+             Пользователь должен полностью понять основной смысл интервью или разговора.
+             
+             Транскрипт:
              {transcript}
              """;
-    }
-
-    private static string ResolveOutputLanguage(string? language)
-    {
-        return (language ?? string.Empty).Trim().ToLowerInvariant() switch
-        {
-            "ru" => "Russian",
-            "en" => "English",
-            "mixed" => "the dominant language in transcript (Russian or English)",
-            _ => "the transcript language"
-        };
     }
 }

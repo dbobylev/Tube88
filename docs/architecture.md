@@ -22,10 +22,12 @@
    - Retry и error handling.
 3. `Subtitle Provider`
    - Обертка над `yt-dlp`.
-   - Приоритет авто-сгенерированных субтитров.
+   - Двухшаговый flow: `--list-subs` -> выбор original selector -> скачивание exact auto-subtitles.
+   - Никакого конфигурируемого fallback по языкам.
    - Нормализация текста субтитров.
 4. `AI Summary Provider`
    - Формирование prompt.
+   - Итоговый ответ всегда на русском независимо от языка транскрипта.
    - Вызов LLM с лимитом входного контекста 256KB.
 5. `Model Availability Monitor`
    - Проверка доступности домашней модели.
@@ -84,15 +86,16 @@
 
 ## 4. External Integrations
 1. Telegram Bot API.
-2. `yt-dlp` для получения субтитров.
+2. `yt-dlp` для получения списка subtitle tracks и скачивания exact original auto-subtitles.
 3. LLM provider API (конкретный провайдер определяется отдельно).
 
 ## 5. Reliability Patterns
 1. Retry для внешних вызовов с экспоненциальной задержкой.
 2. Таймауты на каждый внешний запрос.
 3. Idempotency key на уровне `videoId + userId + time window`.
-4. Для состояния `WaitingModel` используется отложенная повторная обработка по расписанию.
-5. Dead-letter статус (`Failed`) с причиной и возможностью ручного ретрая.
+4. Если original subtitle track не найден, pipeline завершает subtitle stage ошибкой `NoSubtitles` без fallback на другой язык.
+5. Для состояния `WaitingModel` используется отложенная повторная обработка по расписанию.
+6. Dead-letter статус (`Failed`) с причиной и возможностью ручного ретрая.
 
 ## 6. Deferred Processing Logic (`WaitingModel`)
 1. При ошибке недоступности модели worker выставляет `status=WaitingModel`.

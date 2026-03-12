@@ -5,12 +5,27 @@ namespace Bot.Tests;
 public sealed class YtDlpArgumentBuilderTests
 {
     [Fact]
-    public void Build_ProducesExpectedArguments()
+    public void BuildListSubtitles_ProducesExpectedArguments()
     {
-        var args = YtDlpArgumentBuilder.Build(
-            videoUrl: "https://www.youtube.com/watch?v=abc123",
+        var args = YtDlpArgumentBuilder.BuildListSubtitles("https://www.youtube.com/watch?v=abc123");
+
+        Assert.Equal(
+            [
+                "--list-subs",
+                "--js-runtimes",
+                "node",
+                "https://www.youtube.com/watch?v=abc123"
+            ],
+            args);
+    }
+
+    [Fact]
+    public void BuildDownload_UsesExactSubtitleSelector()
+    {
+        var args = YtDlpArgumentBuilder.BuildDownload(
+            videoUrl: "https://youtu.be/abc123",
             outputTemplate: "/tmp/%(id)s.%(ext)s",
-            preferredLanguages: ["ru.*", "en.*", "*"]);
+            subtitleSelector: "ru-orig");
 
         Assert.Equal(
             [
@@ -19,27 +34,13 @@ public sealed class YtDlpArgumentBuilderTests
                 "--js-runtimes",
                 "node",
                 "--sub-langs",
-                "all",
+                "ru-orig",
                 "--sub-format",
                 "srv1",
                 "--output",
                 "/tmp/%(id)s.%(ext)s",
-                "https://www.youtube.com/watch?v=abc123"
+                "https://youtu.be/abc123"
             ],
             args);
-    }
-
-    [Fact]
-    public void Build_UsesWildcardLanguage_WhenPreferencesAreEmpty()
-    {
-        var args = YtDlpArgumentBuilder.Build(
-            videoUrl: "https://youtu.be/abc123",
-            outputTemplate: "/tmp/%(id)s.%(ext)s",
-            preferredLanguages: []);
-
-        var index = Array.IndexOf(args.ToArray(), "--sub-langs");
-
-        Assert.True(index >= 0);
-        Assert.Equal("all", args[index + 1]);
     }
 }

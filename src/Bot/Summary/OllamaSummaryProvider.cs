@@ -55,7 +55,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
         var endpointUri = new Uri(baseUri, "/api/generate");
         var limitedText = SummaryInputLimiter.LimitUtf8(subtitleText, maxInputBytes, out var wasTruncated);
-        var prompt = SummaryPromptBuilder.Build(limitedText, language);
+        var prompt = SummaryPromptBuilder.Build(limitedText);
         var inputBytes = System.Text.Encoding.UTF8.GetByteCount(limitedText);
 
         await _traceLogger.InfoAsync(

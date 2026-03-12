@@ -2,12 +2,25 @@ namespace Bot.Subtitles;
 
 public static class YtDlpArgumentBuilder
 {
-    private const string AnyLanguage = "all";
+    public static IReadOnlyList<string> BuildListSubtitles(string videoUrl)
+    {
+        if (string.IsNullOrWhiteSpace(videoUrl))
+        {
+            throw new ArgumentException("Video URL is required.", nameof(videoUrl));
+        }
 
-    public static IReadOnlyList<string> Build(
+        return
+        [
+            "--list-subs",
+            "--js-runtimes", "node",
+            videoUrl
+        ];
+    }
+
+    public static IReadOnlyList<string> BuildDownload(
         string videoUrl,
         string outputTemplate,
-        IReadOnlyList<string>? preferredLanguages)
+        string subtitleSelector)
     {
         if (string.IsNullOrWhiteSpace(videoUrl))
         {
@@ -19,7 +32,10 @@ public static class YtDlpArgumentBuilder
             throw new ArgumentException("Output template is required.", nameof(outputTemplate));
         }
 
-        var languageFilter = BuildLanguageFilter(preferredLanguages);
+        if (string.IsNullOrWhiteSpace(subtitleSelector))
+        {
+            throw new ArgumentException("Subtitle selector is required.", nameof(subtitleSelector));
+        }
 
         // srv1 is an XML subtitle format for YouTube auto captions.
         return
@@ -27,40 +43,10 @@ public static class YtDlpArgumentBuilder
             "--skip-download",
             "--write-auto-subs",
             "--js-runtimes", "node",
-            "--sub-langs", languageFilter,
+            "--sub-langs", subtitleSelector,
             "--sub-format", "srv1",
             "--output", outputTemplate,
             videoUrl
         ];
-    }
-
-    private static string BuildLanguageFilter(IReadOnlyList<string>? preferredLanguages)
-    {
-        if (preferredLanguages is null || preferredLanguages.Count == 0)
-        {
-            return AnyLanguage;
-        }
-
-        var filtered = preferredLanguages
-            .Where(static x => !string.IsNullOrWhiteSpace(x))
-            .Select(static x => NormalizeLanguageSelector(x.Trim()))
-            .ToArray();
-
-        if (filtered.Length == 0)
-        {
-            return AnyLanguage;
-        }
-
-        if (filtered.Any(static x => x.Equals(AnyLanguage, StringComparison.OrdinalIgnoreCase)))
-        {
-            return AnyLanguage;
-        }
-
-        return string.Join(',', filtered);
-    }
-
-    private static string NormalizeLanguageSelector(string language)
-    {
-        return language == "*" ? AnyLanguage : language;
     }
 }

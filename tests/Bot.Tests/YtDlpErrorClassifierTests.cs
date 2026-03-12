@@ -7,6 +7,7 @@ public sealed class YtDlpErrorClassifierTests
     [Theory]
     [InlineData("ERROR: There are no subtitles for the requested languages")]
     [InlineData("WARNING: automatic captions not available")]
+    [InlineData("ERROR: no automatic captions")]
     [InlineData("ERROR: did not match any subtitles")]
     public void Classify_ReturnsNoSubtitles_ForSubtitleAbsenceMessages(string output)
     {

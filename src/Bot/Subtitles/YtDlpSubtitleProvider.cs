@@ -33,11 +33,80 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
         var tempDir = Path.Combine(Path.GetTempPath(), $"yt-dlp-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         ProcessExecutionResult? processResult = null;
+        string? selectedSubtitleSelector = null;
+        string? selectedBaseLanguage = null;
+        var step = "list-subs";
 
         try
         {
             var outputTemplate = Path.Combine(tempDir, "%(id)s.%(ext)s");
-            var args = YtDlpArgumentBuilder.Build(videoUrl, outputTemplate, options.PreferredLanguages);
+            var listArgs = YtDlpArgumentBuilder.BuildListSubtitles(videoUrl);
+
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "yt_dlp_list_subs_started",
+                traceId: traceId,
+                details: new
+                {
+                    videoUrl,
+                    options.BinaryPath,
+                    timeoutSeconds = timeout.TotalSeconds
+                },
+                cancellationToken: cancellationToken);
+
+            processResult = await RunYtDlpAsync(
+                binaryPath: options.BinaryPath,
+                arguments: listArgs,
+                timeout: timeout,
+                step: step,
+                cancellationToken: cancellationToken);
+
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "yt_dlp_list_subs_completed",
+                traceId: traceId,
+                details: new
+                {
+                    videoUrl,
+                    timeoutSeconds = timeout.TotalSeconds,
+                    exitCode = processResult.ExitCode,
+                    stdOut = TrimForLog(processResult.StandardOutput),
+                    stdErr = TrimForLog(processResult.StandardError)
+                },
+                cancellationToken: cancellationToken);
+
+            var listOutput = CombineToolOutput(processResult);
+            EnsureYtDlpSucceeded(processResult, listOutput, step);
+
+            var selection = YtDlpSubtitleListParser.SelectOriginalSubtitle(listOutput);
+            if (selection is null)
+            {
+                throw new SubtitleProviderException(
+                    SubtitleErrorCode.NoSubtitles,
+                    "Original subtitle track was not found.");
+            }
+
+            selectedSubtitleSelector = selection.Selector;
+            selectedBaseLanguage = selection.BaseLanguage;
+
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "yt_dlp_original_subtitle_selected",
+                traceId: traceId,
+                details: new
+                {
+                    videoUrl,
+                    timeoutSeconds = timeout.TotalSeconds,
+                    selectedSubtitleSelector,
+                    selectedBaseLanguage
+                },
+                cancellationToken: cancellationToken);
+
+            step = "download";
+            var downloadArgs = YtDlpArgumentBuilder.BuildDownload(
+                videoUrl,
+                outputTemplate,
+                selectedSubtitleSelector);
 
             await _traceLogger.InfoAsync(
                 component: Component,
@@ -45,58 +114,27 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                 traceId: traceId,
                 details: new
                 {
+                    videoUrl,
                     options.BinaryPath,
                     timeoutSeconds = timeout.TotalSeconds,
-                    options.PreferredLanguages
+                    selectedSubtitleSelector,
+                    selectedBaseLanguage
                 },
                 cancellationToken: cancellationToken);
 
-            try
-            {
-                processResult = await _processRunner.RunAsync(options.BinaryPath, args, timeout, cancellationToken);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new SubtitleProviderException(SubtitleErrorCode.Timeout, "yt-dlp execution timed out.");
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                throw new SubtitleProviderException(
-                    SubtitleErrorCode.ExternalToolFailed,
-                    "yt-dlp execution failed to start or complete.",
-                    ex);
-            }
+            processResult = await RunYtDlpAsync(
+                binaryPath: options.BinaryPath,
+                arguments: downloadArgs,
+                timeout: timeout,
+                step: step,
+                cancellationToken: cancellationToken);
 
-            var result = processResult;
-            if (result is null)
-            {
-                throw new SubtitleProviderException(
-                    SubtitleErrorCode.ExternalToolFailed,
-                    "yt-dlp execution did not return process result.");
-            }
-
-            var combinedOutput = $"{result.StandardError}\n{result.StandardOutput}";
-            if (result.TimedOut)
-            {
-                throw new SubtitleProviderException(SubtitleErrorCode.Timeout, "yt-dlp execution timed out.");
-            }
-
-            if (result.ExitCode != 0)
-            {
-                var code = YtDlpErrorClassifier.Classify(combinedOutput);
-                throw new SubtitleProviderException(
-                    code,
-                    $"yt-dlp exited with code {result.ExitCode}.");
-            }
+            EnsureYtDlpSucceeded(processResult, CombineToolOutput(processResult), step);
 
             var subtitleFile = FindSubtitleFile(tempDir);
             if (subtitleFile is null)
             {
-                var classified = YtDlpErrorClassifier.Classify(combinedOutput);
+                var classified = YtDlpErrorClassifier.Classify(CombineToolOutput(processResult));
                 throw new SubtitleProviderException(
                     classified == SubtitleErrorCode.ExternalToolFailed ? SubtitleErrorCode.NoSubtitles : classified,
                     "yt-dlp completed successfully but subtitle file was not produced.");
@@ -111,12 +149,16 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                 traceId: traceId,
                 details: new
                 {
-                    result.ExitCode,
+                    videoUrl,
+                    timeoutSeconds = timeout.TotalSeconds,
+                    selectedSubtitleSelector,
+                    selectedBaseLanguage,
+                    processResult.ExitCode,
                     subtitleFile = Path.GetFileName(subtitleFile),
                     parsed.Language,
                     subtitleLength = parsed.Text.Length,
-                    stdOut = TrimForLog(result.StandardOutput),
-                    stdErr = TrimForLog(result.StandardError)
+                    stdOut = TrimForLog(processResult.StandardOutput),
+                    stdErr = TrimForLog(processResult.StandardError)
                 },
                 cancellationToken: cancellationToken);
 
@@ -136,7 +178,11 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                 details: new
                 {
                     ex.Code,
+                    step,
                     videoUrl,
+                    timeoutSeconds = timeout.TotalSeconds,
+                    selectedSubtitleSelector,
+                    selectedBaseLanguage,
                     exitCode = processResult?.ExitCode,
                     timedOut = processResult?.TimedOut,
                     stdOut = TrimForLog(processResult?.StandardOutput),
@@ -149,6 +195,56 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
         {
             TryDeleteDirectory(tempDir);
         }
+    }
+
+    private async Task<ProcessExecutionResult> RunYtDlpAsync(
+        string binaryPath,
+        IReadOnlyList<string> arguments,
+        TimeSpan timeout,
+        string step,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _processRunner.RunAsync(binaryPath, arguments, timeout, cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new SubtitleProviderException(SubtitleErrorCode.Timeout, $"yt-dlp {step} timed out.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new SubtitleProviderException(
+                SubtitleErrorCode.ExternalToolFailed,
+                $"yt-dlp {step} failed to start or complete.",
+                ex);
+        }
+    }
+
+    private static void EnsureYtDlpSucceeded(ProcessExecutionResult result, string combinedOutput, string step)
+    {
+        if (result.TimedOut)
+        {
+            throw new SubtitleProviderException(SubtitleErrorCode.Timeout, $"yt-dlp {step} timed out.");
+        }
+
+        if (result.ExitCode != 0)
+        {
+            var code = YtDlpErrorClassifier.Classify(combinedOutput);
+            throw new SubtitleProviderException(code, $"yt-dlp {step} exited with code {result.ExitCode}.");
+        }
+    }
+
+    private static string CombineToolOutput(ProcessExecutionResult result)
+    {
+        return string.Join(
+            Environment.NewLine,
+            new[] { result.StandardOutput, result.StandardError }
+                .Where(static value => !string.IsNullOrWhiteSpace(value)));
     }
 
     private static string? FindSubtitleFile(string tempDir)
