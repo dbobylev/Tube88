@@ -135,7 +135,8 @@ public sealed class YtDlpSubtitleProviderTests
             string fileName,
             IReadOnlyList<string> arguments,
             TimeSpan timeout,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? standardInput = null)
         {
             Calls.Add(new ProcessCall(fileName, arguments.ToArray(), timeout));
 

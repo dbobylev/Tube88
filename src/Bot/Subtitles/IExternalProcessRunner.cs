@@ -6,5 +6,6 @@ public interface IExternalProcessRunner
         string fileName,
         IReadOnlyList<string> arguments,
         TimeSpan timeout,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? standardInput = null);
 }

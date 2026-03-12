@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace Bot.Subtitles;
 
@@ -8,13 +9,18 @@ public sealed class ExternalProcessRunner : IExternalProcessRunner
         string fileName,
         IReadOnlyList<string> arguments,
         TimeSpan timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? standardInput = null)
     {
         var startInfo = new ProcessStartInfo
         {
             FileName = fileName,
+            RedirectStandardInput = standardInput is not null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardInputEncoding = Encoding.UTF8,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             UseShellExecute = false,
             CreateNoWindow = true
         };
@@ -36,6 +42,11 @@ public sealed class ExternalProcessRunner : IExternalProcessRunner
 
         var stdOutTask = process.StandardOutput.ReadToEndAsync();
         var stdErrTask = process.StandardError.ReadToEndAsync();
+
+        if (standardInput is not null)
+        {
+            await WriteStandardInputAsync(process, standardInput, cancellationToken);
+        }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
@@ -60,6 +71,22 @@ public sealed class ExternalProcessRunner : IExternalProcessRunner
         var stdOut = await stdOutTask;
         var stdErr = await stdErrTask;
         return new ProcessExecutionResult(process.ExitCode, stdOut, stdErr, timedOut);
+    }
+
+    private static async Task WriteStandardInputAsync(
+        Process process,
+        string standardInput,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await process.StandardInput.WriteAsync(standardInput.AsMemory(), cancellationToken);
+            await process.StandardInput.FlushAsync();
+        }
+        finally
+        {
+            process.StandardInput.Close();
+        }
     }
 
     private static void TryKillProcessTree(Process process)

@@ -14,7 +14,8 @@
 4. Subtitle service: через `yt-dlp` сначала определяет original auto-subtitle track, потом скачивает exact selector этого трека.
 5. AI summary service: генерирует саммари на основе транскрипта (контекст до 256KB) и всегда возвращает ответ пользователю на русском.
 6. Delivery service: отправляет ответ пользователю в Telegram.
-7. Trace logging: детально логирует каждый этап по `traceId`.
+7. Telegram formatter: перед отправкой прогоняет итоговое summary через `telegramify-markdown`, вызываемый как внешний Python-процесс.
+8. Trace logging: детально логирует каждый этап по `traceId`.
 
 ## Технологии
 - C#
@@ -48,7 +49,8 @@
 2. Валидация YouTube URL и извлечение `video_id`.
 3. Создание записи в `summary_requests` со статусом `Pending` и сохранением `telegram_user_id` + `telegram_chat_id`.
 4. Worker извлекает авто-субтитры, генерирует саммари и сохраняет результат в `summary_contents`.
-5. Готовое саммари отправляется обратно в Telegram, а `Completed` выставляется только после успешной доставки (`DeliverySucceeded`).
+5. Перед доставкой summary форматируется через `telegramify-markdown`, запущенный как внешний Python-процесс, чтобы Telegram MarkdownV2 не превращал ответ в текст с кучей служебных `*` и `\`.
+6. Готовое саммари отправляется обратно в Telegram, а `Completed` выставляется только после успешной доставки (`DeliverySucceeded`).
 
 ## Environment Variables
 - `TELEGRAM_BOT_TOKEN` (required)
@@ -65,6 +67,9 @@
 - `Ollama__MaxInputBytes` (optional, default: `262144`)
 - `Ollama__RetryCount` (optional, default: `2`)
 - `Ollama__RetryBaseDelayMs` (optional, default: `500`)
+- `TelegramFormatting__PythonBinaryPath` (optional, default: `python3`)
+- `TelegramFormatting__ScriptPath` (optional, default: `Tools/telegram_markdown_formatter.py`)
+- `TelegramFormatting__TimeoutSeconds` (optional, default: `30`)
 
 Пример файла окружения: `.env.example`.
 

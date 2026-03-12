@@ -18,4 +18,11 @@
     <PackageReference Include="Telegram.Bot" Version="22.0.2" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Tools\telegram_markdown_formatter.py">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+  </ItemGroup>
+
 </Project>

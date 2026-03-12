@@ -1,7 +1,7 @@
 using Bot.Logging;
 using Bot.Persistence;
-using Bot.Summary;
 using Bot.Subtitles;
+using Bot.Summary;
 using Bot.Telegram;
 using Bot.Worker;
 using Microsoft.Data.Sqlite;
@@ -37,20 +37,16 @@ public sealed class SummaryWorkerTests
 
         var traceLogger = new TestTraceLogger();
         var notifier = new TestNotifier();
+        var messageBuilder = new TestMessageBuilder();
         using var worker = new SummaryWorker(
             repository,
             new TestSubtitleProvider(new SubtitleResult("subtitle text", "en", "auto", "<xml/>")),
             new TestAiSummaryProvider(new SummaryResult("summary text", "llama3", "ollama", "v1")),
             notifier,
+            messageBuilder,
             traceLogger,
             new FakeClock(fixedNow),
-            Options.Create(new WorkerOptions
-            {
-                PollIntervalMs = 10,
-                BatchSize = 1,
-                MaxRetryCount = 3,
-                RetryBaseDelayMs = 200
-            }));
+            Options.Create(CreateWorkerOptions()));
 
         await worker.StartAsync(CancellationToken.None);
 
@@ -76,6 +72,8 @@ public sealed class SummaryWorkerTests
         Assert.Equal("summary text", content.SummaryText);
         Assert.Equal("en", content.Language);
         Assert.Equal("auto", content.SubtitleSource);
+        Assert.Single(messageBuilder.Calls);
+        Assert.Equal("summary text", messageBuilder.Calls[0].SummaryText);
         Assert.Single(notifier.Messages);
         Assert.Equal(2001, notifier.Messages[0].ChatId);
         Assert.Contains("Саммари готово", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
@@ -123,15 +121,10 @@ public sealed class SummaryWorkerTests
             subtitleProvider,
             aiProvider,
             notifier,
+            new TestMessageBuilder(),
             traceLogger,
             new FakeClock(fixedNow),
-            Options.Create(new WorkerOptions
-            {
-                PollIntervalMs = 10,
-                BatchSize = 1,
-                MaxRetryCount = 3,
-                RetryBaseDelayMs = 200
-            }));
+            Options.Create(CreateWorkerOptions()));
 
         await firstWorker.StartAsync(CancellationToken.None);
 
@@ -168,15 +161,10 @@ public sealed class SummaryWorkerTests
             subtitleProvider,
             aiProvider,
             resumedNotifier,
+            new TestMessageBuilder(),
             traceLogger,
             new FakeClock(resumedAt),
-            Options.Create(new WorkerOptions
-            {
-                PollIntervalMs = 10,
-                BatchSize = 1,
-                MaxRetryCount = 3,
-                RetryBaseDelayMs = 200
-            }));
+            Options.Create(CreateWorkerOptions()));
 
         await secondWorker.StartAsync(CancellationToken.None);
 
@@ -206,6 +194,67 @@ public sealed class SummaryWorkerTests
     }
 
     [Fact]
+    public async Task Worker_RetriesWhenTelegramFormatterFails()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await EnsureCreatedAsync(options);
+
+        var fixedNow = new DateTime(2026, 3, 10, 12, 45, 0, DateTimeKind.Utc);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
+        var requestId = await repository.CreatePendingRequestAsync(
+            telegramUserId: 1001,
+            telegramChatId: 2001,
+            videoUrl: "https://youtu.be/dQw4w9WgXcQ",
+            videoId: "dQw4w9WgXcQ",
+            traceId: "trace-formatter",
+            cancellationToken: CancellationToken.None);
+
+        var traceLogger = new TestTraceLogger();
+        using var worker = new SummaryWorker(
+            repository,
+            new TestSubtitleProvider(new SubtitleResult("subtitle text", "en", "auto", "<xml/>")),
+            new TestAiSummaryProvider(new SummaryResult("summary text", "llama3", "ollama", "v1")),
+            new TestNotifier(),
+            new TestMessageBuilder(new TelegramMarkdownFormattingException("formatter failed")),
+            traceLogger,
+            new FakeClock(fixedNow),
+            Options.Create(CreateWorkerOptions()));
+
+        await worker.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await WaitForStatusAsync(options, requestId, "Pending");
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        await using var verifyContext = new AppDbContext(options);
+        var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
+        var content = await verifyContext.SummaryContents.SingleAsync(x => x.RequestId == requestId);
+        var events = await verifyContext.RequestEvents
+            .Where(x => x.RequestId == requestId)
+            .Select(x => x.EventType)
+            .ToListAsync();
+
+        Assert.Equal("Pending", request.Status);
+        Assert.Equal(1, request.RetryCount);
+        Assert.Equal(fixedNow.AddMilliseconds(200), request.NextRetryAt);
+        Assert.Equal("delivery.telegram_send_failed", request.ErrorCode);
+        Assert.Equal("summary text", content.SummaryText);
+        Assert.DoesNotContain("DeliverySucceeded", events);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "delivery_failed" && x.RequestId == requestId);
+    }
+
+    [Fact]
     public async Task Worker_MapsModelUnavailable_ToWaitingModel()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -232,15 +281,10 @@ public sealed class SummaryWorkerTests
             new TestSubtitleProvider(new SubtitleResult("subtitle text", "ru", "auto", "<xml/>")),
             new TestAiSummaryProvider(new AiSummaryProviderException(AiSummaryErrorCode.ModelUnavailable, "model unavailable")),
             new TestNotifier(),
+            new TestMessageBuilder(),
             new TestTraceLogger(),
             new FakeClock(fixedNow),
-            Options.Create(new WorkerOptions
-            {
-                PollIntervalMs = 10,
-                BatchSize = 1,
-                MaxRetryCount = 3,
-                RetryBaseDelayMs = 200
-            }));
+            Options.Create(CreateWorkerOptions()));
 
         await worker.StartAsync(CancellationToken.None);
 
@@ -296,15 +340,10 @@ public sealed class SummaryWorkerTests
             new TestSubtitleProvider(new SubtitleProviderException(SubtitleErrorCode.NoSubtitles, "no subtitles")),
             new TestAiSummaryProvider(new SummaryResult("unused", "llama3", "ollama", "v1")),
             new TestNotifier(),
+            new TestMessageBuilder(),
             traceLogger,
             new FakeClock(fixedNow),
-            Options.Create(new WorkerOptions
-            {
-                PollIntervalMs = 10,
-                BatchSize = 1,
-                MaxRetryCount = 3,
-                RetryBaseDelayMs = 200
-            }));
+            Options.Create(CreateWorkerOptions()));
 
         await worker.StartAsync(CancellationToken.None);
 
@@ -331,6 +370,17 @@ public sealed class SummaryWorkerTests
         Assert.Null(content);
         Assert.Contains("NonRecoverableError", events);
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_failed" && x.RequestId == requestId);
+    }
+
+    private static WorkerOptions CreateWorkerOptions()
+    {
+        return new WorkerOptions
+        {
+            PollIntervalMs = 10,
+            BatchSize = 1,
+            MaxRetryCount = 3,
+            RetryBaseDelayMs = 200
+        };
     }
 
     private static async Task EnsureCreatedAsync(DbContextOptions<AppDbContext> options)
@@ -445,6 +495,37 @@ public sealed class SummaryWorkerTests
         }
     }
 
+    private sealed class TestMessageBuilder : ITelegramSummaryMessageBuilder
+    {
+        private readonly Exception? _exception;
+
+        public TestMessageBuilder(Exception? exception = null)
+        {
+            _exception = exception;
+        }
+
+        public List<MessageBuildCall> Calls { get; } = [];
+
+        public Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(
+            Guid requestId,
+            string summaryText,
+            CancellationToken cancellationToken)
+        {
+            Calls.Add(new MessageBuildCall(requestId, summaryText));
+
+            if (_exception is not null)
+            {
+                return Task.FromException<IReadOnlyList<TelegramOutgoingMessage>>(_exception);
+            }
+
+            return Task.FromResult<IReadOnlyList<TelegramOutgoingMessage>>(
+            [
+                TelegramOutgoingMessage.MarkdownV2(
+                    $"*Саммари готово*\nRequestId: `{requestId}`\n\n{summaryText}")
+            ]);
+        }
+    }
+
     private sealed class TestNotifier : ITelegramNotifier
     {
         private readonly Exception? _exception;
@@ -498,5 +579,6 @@ public sealed class SummaryWorkerTests
         }
     }
 
+    private sealed record MessageBuildCall(Guid RequestId, string SummaryText);
     private sealed record TraceEntry(string Level, string Component, string Message, string? TraceId, Guid? RequestId);
 }

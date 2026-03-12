@@ -17,6 +17,7 @@ public class SummaryWorker : BackgroundService
     private readonly ISubtitleProvider _subtitleProvider;
     private readonly IAiSummaryProvider _aiSummaryProvider;
     private readonly ITelegramNotifier _telegramNotifier;
+    private readonly ITelegramSummaryMessageBuilder _telegramMessageBuilder;
     private readonly ITraceLogger _traceLogger;
     private readonly ISystemClock _clock;
     private readonly IOptions<WorkerOptions> _options;
@@ -26,6 +27,7 @@ public class SummaryWorker : BackgroundService
         ISubtitleProvider subtitleProvider,
         IAiSummaryProvider aiSummaryProvider,
         ITelegramNotifier telegramNotifier,
+        ITelegramSummaryMessageBuilder telegramMessageBuilder,
         ITraceLogger traceLogger,
         ISystemClock clock,
         IOptions<WorkerOptions> options)
@@ -34,6 +36,7 @@ public class SummaryWorker : BackgroundService
         _subtitleProvider = subtitleProvider;
         _aiSummaryProvider = aiSummaryProvider;
         _telegramNotifier = telegramNotifier;
+        _telegramMessageBuilder = telegramMessageBuilder;
         _traceLogger = traceLogger;
         _clock = clock;
         _options = options;
@@ -272,23 +275,26 @@ public class SummaryWorker : BackgroundService
         WorkerOptions options,
         CancellationToken cancellationToken)
     {
-        var messages = TelegramSummaryMessageBuilder.BuildMessages(request.Id, content.SummaryText);
-
-        await _traceLogger.InfoAsync(
-            component: Component,
-            message: "delivery_started",
-            traceId: request.TraceId,
-            requestId: request.Id,
-            details: new
-            {
-                request.VideoId,
-                request.TelegramChatId,
-                messageCount = messages.Count
-            },
-            cancellationToken: cancellationToken);
-
         try
         {
+            var messages = await _telegramMessageBuilder.BuildMessagesAsync(
+                request.Id,
+                content.SummaryText,
+                cancellationToken);
+
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "delivery_started",
+                traceId: request.TraceId,
+                requestId: request.Id,
+                details: new
+                {
+                    request.VideoId,
+                    request.TelegramChatId,
+                    messageCount = messages.Count
+                },
+                cancellationToken: cancellationToken);
+
             foreach (var message in messages)
             {
                 await _telegramNotifier.SendMessageAsync(request.TelegramChatId, message, cancellationToken);

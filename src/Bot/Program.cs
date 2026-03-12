@@ -36,6 +36,9 @@ builder.Services
 builder.Services
     .AddOptions<WorkerOptions>()
     .Bind(builder.Configuration.GetSection("Worker"));
+builder.Services
+    .AddOptions<TelegramFormattingOptions>()
+    .Bind(builder.Configuration.GetSection("TelegramFormatting"));
 builder.Services.AddSingleton<ISystemClock, SystemClock>();
 builder.Services.AddSingleton<IRequestRepository, PostgresRequestRepository>();
 builder.Services.AddSingleton<ITraceLogger, TraceLogger>();
@@ -48,6 +51,8 @@ builder.Services.AddHttpClient(OllamaSummaryProvider.HttpClientName, client =>
 builder.Services.AddSingleton<IAiSummaryProvider, OllamaSummaryProvider>();
 builder.Services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(settings.TelegramBotToken));
 builder.Services.AddSingleton<ITelegramSdkClient, TelegramBotSdkClient>();
+builder.Services.AddSingleton<ITelegramMarkdownFormatter, PythonTelegramMarkdownFormatter>();
+builder.Services.AddSingleton<ITelegramSummaryMessageBuilder, TelegramSummaryMessageBuilder>();
 builder.Services.AddSingleton<TelegramBotGateway>();
 builder.Services.AddSingleton<ITelegramUpdateSource>(sp => sp.GetRequiredService<TelegramBotGateway>());
 builder.Services.AddSingleton<ITelegramNotifier>(sp => sp.GetRequiredService<TelegramBotGateway>());

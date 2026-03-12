@@ -1,4 +1,5 @@
 using Bot.Summary;
+using Bot.Telegram;
 using Microsoft.Extensions.Configuration;
 
 namespace Bot.Tests;
@@ -58,6 +59,28 @@ public sealed class ConfigurationLoadingTests
         Assert.Equal(65_536, options.MaxInputBytes);
         Assert.Equal(4, options.RetryCount);
         Assert.Equal(750, options.RetryBaseDelayMs);
+    }
+
+    [Fact]
+    public void TelegramFormattingOptions_Bind_UsesDotEnvStyleKeys()
+    {
+        var path = CreateDotEnvFile(
+            """
+            TelegramFormatting__PythonBinaryPath=python
+            TelegramFormatting__ScriptPath=Tools/custom_formatter.py
+            TelegramFormatting__TimeoutSeconds=42
+            """);
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(Bot.Configuration.DotEnvLoader.Load(path))
+            .Build();
+
+        var options = new TelegramFormattingOptions();
+        configuration.GetSection("TelegramFormatting").Bind(options);
+
+        Assert.Equal("python", options.PythonBinaryPath);
+        Assert.Equal("Tools/custom_formatter.py", options.ScriptPath);
+        Assert.Equal(42, options.TimeoutSeconds);
     }
 
     private static string CreateDotEnvFile(string content)
