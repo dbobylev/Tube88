@@ -27,13 +27,7 @@ public static class JsonLog
             level,
             message,
             context,
-            exception = ex is null
-                ? null
-                : new
-                {
-                    ex.Message,
-                    ex.StackTrace
-                }
+            exception = ExceptionDetailsBuilder.Build(ex)
         };
 
         Console.WriteLine(JsonSerializer.Serialize(payload, Options));

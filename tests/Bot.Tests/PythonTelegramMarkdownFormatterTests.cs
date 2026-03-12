@@ -127,6 +127,22 @@ public sealed class PythonTelegramMarkdownFormatterTests
             formatter.FormatAsync("hello", 10, cancellation.Token));
     }
 
+    [Fact]
+    public async Task FormatAsync_IncludesStartFailureReason_WhenFormatterFailsToLaunch()
+    {
+        var processRunner = new TestProcessRunner((_, _, _, _, _) =>
+            throw new InvalidOperationException("python3 not found"));
+
+        var formatter = CreateFormatter(processRunner);
+
+        var ex = await Assert.ThrowsAsync<TelegramMarkdownFormattingException>(() =>
+            formatter.FormatAsync("hello", 10, CancellationToken.None));
+
+        Assert.Contains("failed to start", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("python3 not found", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("python3 not found", ex.InnerException?.Message);
+    }
+
     private static PythonTelegramMarkdownFormatter CreateFormatter(
         IExternalProcessRunner processRunner,
         string? scriptPath = null,

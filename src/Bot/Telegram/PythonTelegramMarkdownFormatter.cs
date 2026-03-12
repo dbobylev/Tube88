@@ -52,7 +52,7 @@ public sealed class PythonTelegramMarkdownFormatter : ITelegramMarkdownFormatter
         catch (Exception ex)
         {
             throw new TelegramMarkdownFormattingException(
-                "Telegram markdown formatter failed to start.",
+                $"Telegram markdown formatter failed to start. {DescribeProcessFailure(options.PythonBinaryPath, ex)}",
                 ex);
         }
 
@@ -120,6 +120,22 @@ public sealed class PythonTelegramMarkdownFormatter : ITelegramMarkdownFormatter
         return string.IsNullOrWhiteSpace(secondary)
             ? "Unknown formatter failure."
             : secondary.Trim();
+    }
+
+    private static string DescribeProcessFailure(string binaryPath, Exception exception)
+    {
+        return $"Binary '{binaryPath}'. Cause: {GetInnermostMessage(exception)}";
+    }
+
+    private static string GetInnermostMessage(Exception exception)
+    {
+        var current = exception;
+        while (current.InnerException is not null)
+        {
+            current = current.InnerException;
+        }
+
+        return current.Message;
     }
 
     private sealed record FormatterRequest(

@@ -65,6 +65,40 @@ public sealed class TraceLoggerTests
         Assert.Contains("\"context\":", log.DetailsJson, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ErrorAsync_PersistsInnerExceptionDetails()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await using (var setupContext = new AppDbContext(options))
+        {
+            await setupContext.Database.EnsureCreatedAsync();
+        }
+
+        var fixedNow = new DateTime(2026, 3, 9, 13, 0, 0, DateTimeKind.Utc);
+        var logger = new TraceLogger(new TestDbContextFactory(options), new FakeClock(fixedNow));
+        var exception = new InvalidOperationException("outer failure", new Exception("inner failure"));
+
+        await logger.ErrorAsync(
+            component: "worker.subtitle_provider.yt_dlp",
+            message: "yt_dlp_failed",
+            exception: exception,
+            traceId: "trace-error",
+            cancellationToken: CancellationToken.None);
+
+        await using var verifyContext = new AppDbContext(options);
+        var log = await verifyContext.TraceLogs.SingleAsync();
+
+        Assert.Contains("\"message\":\"outer failure\"", log.DetailsJson, StringComparison.Ordinal);
+        Assert.Contains("\"innerException\":", log.DetailsJson, StringComparison.Ordinal);
+        Assert.Contains("\"message\":\"inner failure\"", log.DetailsJson, StringComparison.Ordinal);
+    }
+
     private sealed class TestDbContextFactory : IDbContextFactory<AppDbContext>
     {
         private readonly DbContextOptions<AppDbContext> _options;

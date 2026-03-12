@@ -35,12 +35,14 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
         ProcessExecutionResult? processResult = null;
         string? selectedSubtitleSelector = null;
         string? selectedBaseLanguage = null;
+        IReadOnlyList<string>? currentArguments = null;
         var step = "list-subs";
 
         try
         {
             var outputTemplate = Path.Combine(tempDir, "%(id)s.%(ext)s");
             var listArgs = YtDlpArgumentBuilder.BuildListSubtitles(videoUrl);
+            currentArguments = listArgs;
 
             await _traceLogger.InfoAsync(
                 component: Component,
@@ -107,6 +109,7 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                 videoUrl,
                 outputTemplate,
                 selectedSubtitleSelector);
+            currentArguments = downloadArgs;
 
             await _traceLogger.InfoAsync(
                 component: Component,
@@ -181,6 +184,8 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                     step,
                     videoUrl,
                     timeoutSeconds = timeout.TotalSeconds,
+                    binaryPath = options.BinaryPath,
+                    arguments = currentArguments,
                     selectedSubtitleSelector,
                     selectedBaseLanguage,
                     exitCode = processResult?.ExitCode,
@@ -220,9 +225,25 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
         {
             throw new SubtitleProviderException(
                 SubtitleErrorCode.ExternalToolFailed,
-                $"yt-dlp {step} failed to start or complete.",
+                $"yt-dlp {step} failed to start or complete. {DescribeProcessFailure(binaryPath, ex)}",
                 ex);
         }
+    }
+
+    private static string DescribeProcessFailure(string binaryPath, Exception exception)
+    {
+        return $"Binary '{binaryPath}'. Cause: {GetInnermostMessage(exception)}";
+    }
+
+    private static string GetInnermostMessage(Exception exception)
+    {
+        var current = exception;
+        while (current.InnerException is not null)
+        {
+            current = current.InnerException;
+        }
+
+        return current.Message;
     }
 
     private static void EnsureYtDlpSucceeded(ProcessExecutionResult result, string combinedOutput, string step)

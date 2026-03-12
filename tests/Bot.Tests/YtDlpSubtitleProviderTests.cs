@@ -100,6 +100,23 @@ public sealed class YtDlpSubtitleProviderTests
         Assert.Contains(traceLogger.Entries, entry => entry.Level == "ERROR" && entry.Message == "yt_dlp_failed");
     }
 
+    [Fact]
+    public async Task GetAutoSubtitlesAsync_IncludesStartFailureReason_WhenProcessFailsToStart()
+    {
+        var traceLogger = new TestTraceLogger();
+        var processRunner = new TestProcessRunner(_ => throw new InvalidOperationException("No such file or directory"));
+        var provider = CreateProvider(processRunner, traceLogger);
+
+        var ex = await Assert.ThrowsAsync<SubtitleProviderException>(() =>
+            provider.GetAutoSubtitlesAsync("https://youtu.be/abc123", CancellationToken.None));
+
+        Assert.Equal(SubtitleErrorCode.ExternalToolFailed, ex.Code);
+        Assert.Contains("No such file or directory", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("No such file or directory", ex.InnerException?.Message);
+        Assert.Single(processRunner.Calls);
+        Assert.Contains(traceLogger.Entries, entry => entry.Level == "ERROR" && entry.Message == "yt_dlp_failed");
+    }
+
     private static YtDlpSubtitleProvider CreateProvider(TestProcessRunner processRunner, TestTraceLogger traceLogger)
     {
         return new YtDlpSubtitleProvider(

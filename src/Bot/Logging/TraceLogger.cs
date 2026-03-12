@@ -61,7 +61,7 @@ public sealed class TraceLogger : ITraceLogger
             ? Guid.NewGuid().ToString("N")
             : traceId;
 
-        var exceptionDetails = BuildExceptionDetails(exception);
+        var exceptionDetails = ExceptionDetailsBuilder.Build(exception);
         var consoleContext = new
         {
             traceId = effectiveTraceId,
@@ -108,18 +108,6 @@ public sealed class TraceLogger : ITraceLogger
                     message
                 });
         }
-    }
-
-    private static object? BuildExceptionDetails(Exception? exception)
-    {
-        return exception is null
-            ? null
-            : new
-            {
-                type = exception.GetType().FullName,
-                exception.Message,
-                exception.StackTrace
-            };
     }
 
     private static string? BuildDetailsJson(object? details, object? exceptionDetails)
