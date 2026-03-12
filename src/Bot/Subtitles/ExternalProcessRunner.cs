@@ -5,6 +5,8 @@ namespace Bot.Subtitles;
 
 public sealed class ExternalProcessRunner : IExternalProcessRunner
 {
+    private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false);
+
     public async Task<ProcessExecutionResult> RunAsync(
         string fileName,
         IReadOnlyList<string> arguments,
@@ -18,9 +20,9 @@ public sealed class ExternalProcessRunner : IExternalProcessRunner
             RedirectStandardInput = standardInput is not null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardInputEncoding = Encoding.UTF8,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
+            StandardInputEncoding = Utf8WithoutBom,
+            StandardOutputEncoding = Utf8WithoutBom,
+            StandardErrorEncoding = Utf8WithoutBom,
             UseShellExecute = false,
             CreateNoWindow = true
         };

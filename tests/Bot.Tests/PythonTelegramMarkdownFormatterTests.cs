@@ -10,10 +10,14 @@ public sealed class PythonTelegramMarkdownFormatterTests
     [Fact]
     public async Task FormatAsync_SendsExpectedPayload_AndReturnsSingleChunk()
     {
+        var scriptPath = OperatingSystem.IsWindows()
+            ? "C:\\tools\\telegram_markdown_formatter.py"
+            : "/tmp/telegram_markdown_formatter.py";
+
         var processRunner = new TestProcessRunner((fileName, arguments, timeout, cancellationToken, standardInput) =>
         {
             Assert.Equal("python3", fileName);
-            Assert.Equal(["-X", "utf8", "C:\\tools\\telegram_markdown_formatter.py"], arguments);
+            Assert.Equal(["-X", "utf8", scriptPath], arguments);
             Assert.Equal(TimeSpan.FromSeconds(15), timeout);
 
             using var document = JsonDocument.Parse(standardInput!);
@@ -27,7 +31,7 @@ public sealed class PythonTelegramMarkdownFormatterTests
                 TimedOut: false);
         });
 
-        var formatter = CreateFormatter(processRunner, scriptPath: "C:\\tools\\telegram_markdown_formatter.py", timeoutSeconds: 15);
+        var formatter = CreateFormatter(processRunner, scriptPath: scriptPath, timeoutSeconds: 15);
 
         var chunks = await formatter.FormatAsync("**hello**", 1234, CancellationToken.None);
 
@@ -125,7 +129,7 @@ public sealed class PythonTelegramMarkdownFormatterTests
 
     private static PythonTelegramMarkdownFormatter CreateFormatter(
         IExternalProcessRunner processRunner,
-        string scriptPath = "C:\\tools\\telegram_markdown_formatter.py",
+        string? scriptPath = null,
         int timeoutSeconds = 30)
     {
         return new PythonTelegramMarkdownFormatter(
@@ -133,7 +137,10 @@ public sealed class PythonTelegramMarkdownFormatterTests
             Options.Create(new TelegramFormattingOptions
             {
                 PythonBinaryPath = "python3",
-                ScriptPath = scriptPath,
+                ScriptPath = scriptPath
+                    ?? (OperatingSystem.IsWindows()
+                        ? "C:\\tools\\telegram_markdown_formatter.py"
+                        : "/tmp/telegram_markdown_formatter.py"),
                 TimeoutSeconds = timeoutSeconds
             }));
     }

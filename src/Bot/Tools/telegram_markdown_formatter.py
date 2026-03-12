@@ -21,7 +21,7 @@ def main() -> int:
     try:
         configure_runtime()
 
-        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         markdown = payload["markdown"]
         max_utf16_len = int(payload["max_utf16_len"])
 
