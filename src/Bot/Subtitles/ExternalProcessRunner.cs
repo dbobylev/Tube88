@@ -20,12 +20,16 @@ public sealed class ExternalProcessRunner : IExternalProcessRunner
             RedirectStandardInput = standardInput is not null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardInputEncoding = Utf8WithoutBom,
             StandardOutputEncoding = Utf8WithoutBom,
             StandardErrorEncoding = Utf8WithoutBom,
             UseShellExecute = false,
             CreateNoWindow = true
         };
+
+        if (standardInput is not null)
+        {
+            startInfo.StandardInputEncoding = Utf8WithoutBom;
+        }
 
         foreach (var argument in arguments)
         {

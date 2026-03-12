@@ -5,6 +5,28 @@ namespace Bot.Tests;
 public sealed class ExternalProcessRunnerTests
 {
     [Fact]
+    public async Task RunAsync_StartsProcessWithoutRedirectedStandardInput()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var runner = new ExternalProcessRunner();
+
+        var result = await runner.RunAsync(
+            "/bin/sh",
+            ["-c", "printf hello"],
+            TimeSpan.FromSeconds(5),
+            CancellationToken.None);
+
+        Assert.False(result.TimedOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("hello", result.StandardOutput);
+        Assert.Equal(string.Empty, result.StandardError);
+    }
+
+    [Fact]
     public async Task RunAsync_WritesStandardInputWithoutUtf8Bom()
     {
         if (OperatingSystem.IsWindows())
