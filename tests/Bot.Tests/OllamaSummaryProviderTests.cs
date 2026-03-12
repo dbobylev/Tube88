@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Bot.Logging;
 using Bot.Summary;
 using Microsoft.Extensions.Options;
@@ -122,6 +123,57 @@ public sealed class OllamaSummaryProviderTests
             provider.GenerateSummaryAsync("subtitle text", "en", CancellationToken.None));
 
         Assert.Equal(AiSummaryErrorCode.InvalidResponse, ex.Code);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_SplitsLongTranscript_AndMergesPartialSummaries()
+    {
+        var prompts = new List<string>();
+        var responseIndex = 0;
+        var firstChunk = new string('A', 80);
+        var secondChunk = new string('B', 80);
+        var transcript = $"{firstChunk}\n{secondChunk}";
+
+        var provider = CreateProvider(
+            handler: new DelegateHttpMessageHandler(async (request, _) =>
+            {
+                var payload = await request.Content!.ReadAsStringAsync();
+                using var document = JsonDocument.Parse(payload);
+                var prompt = document.RootElement.GetProperty("prompt").GetString();
+                prompts.Add(prompt!);
+
+                responseIndex++;
+                var responseText = responseIndex switch
+                {
+                    1 => "s1",
+                    2 => "s2",
+                    3 => "final merged summary",
+                    _ => throw new InvalidOperationException($"Unexpected request #{responseIndex}.")
+                };
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""{"response":"{{responseText}}"}""",
+                        Encoding.UTF8,
+                        "application/json")
+                };
+            }),
+            options: new OllamaOptions
+            {
+                BaseUrl = "http://192.168.1.50:11434",
+                MaxInputBytes = Encoding.UTF8.GetByteCount(firstChunk),
+                RetryCount = 0
+            });
+
+        var result = await provider.GenerateSummaryAsync(transcript, "en", CancellationToken.None);
+
+        Assert.Equal("final merged summary", result.SummaryText);
+        Assert.Equal(3, prompts.Count);
+        Assert.Contains(firstChunk, prompts[0], StringComparison.Ordinal);
+        Assert.Contains(secondChunk, prompts[1], StringComparison.Ordinal);
+        Assert.Contains("s1", prompts[2], StringComparison.Ordinal);
+        Assert.Contains("s2", prompts[2], StringComparison.Ordinal);
     }
 
     private static OllamaSummaryProvider CreateProvider(HttpMessageHandler handler, OllamaOptions options)

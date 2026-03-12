@@ -27,4 +27,14 @@ public sealed class SummaryInputLimiterTests
         Assert.True(Encoding.UTF8.GetByteCount(output) <= 100);
         Assert.True(output.Length < input.Length);
     }
+
+    [Fact]
+    public void SplitUtf8_SplitsOnNaturalBoundaries_WithoutLosingContent()
+    {
+        var input = "first line\nsecond line\nthird line";
+
+        var chunks = SummaryInputLimiter.SplitUtf8(input, Encoding.UTF8.GetByteCount("second line"));
+
+        Assert.Equal(["first line", "second line", "third line"], chunks);
+    }
 }

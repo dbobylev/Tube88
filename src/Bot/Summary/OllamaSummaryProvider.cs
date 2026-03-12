@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using Bot.Logging;
 using Microsoft.Extensions.Options;
@@ -54,9 +55,9 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         }
 
         var endpointUri = new Uri(baseUri, "/api/generate");
-        var limitedText = SummaryInputLimiter.LimitUtf8(subtitleText, maxInputBytes, out var wasTruncated);
-        var prompt = SummaryPromptBuilder.Build(limitedText);
-        var inputBytes = System.Text.Encoding.UTF8.GetByteCount(limitedText);
+        var inputBytes = Encoding.UTF8.GetByteCount(subtitleText);
+        var transcriptChunks = SummaryInputLimiter.SplitUtf8(subtitleText, maxInputBytes);
+        var wasChunked = transcriptChunks.Count > 1;
 
         await _traceLogger.InfoAsync(
             component: Component,
@@ -69,7 +70,263 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 options.Temperature,
                 inputBytes,
                 maxInputBytes,
-                wasTruncated
+                chunkCount = transcriptChunks.Count,
+                wasChunked,
+                wasTruncated = false
+            },
+            cancellationToken: cancellationToken);
+
+        try
+        {
+            var summaryText = await SummarizeTranscriptAsync(
+                transcriptChunks,
+                endpointUri,
+                options,
+                timeout,
+                retryCount,
+                retryBaseDelayMs,
+                maxInputBytes,
+                traceId,
+                cancellationToken);
+
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "ollama_summary_completed",
+                traceId: traceId,
+                details: new
+                {
+                    options.Model,
+                    summaryLength = summaryText.Length,
+                    inputBytes,
+                    chunkCount = transcriptChunks.Count,
+                    wasChunked,
+                    wasTruncated = false
+                },
+                cancellationToken: cancellationToken);
+
+            return new SummaryResult(
+                SummaryText: summaryText,
+                Model: options.Model,
+                Provider: "ollama",
+                PromptVersion: SummaryPromptBuilder.PromptVersion);
+        }
+        catch (AiSummaryProviderException ex)
+        {
+            await _traceLogger.ErrorAsync(
+                component: Component,
+                message: "ollama_summary_failed",
+                exception: ex,
+                traceId: traceId,
+                details: new
+                {
+                    ex.Code,
+                    inputBytes,
+                    chunkCount = transcriptChunks.Count,
+                    wasChunked,
+                    wasTruncated = false
+                },
+                cancellationToken: cancellationToken);
+            throw;
+        }
+    }
+
+    private async Task<string> SummarizeTranscriptAsync(
+        IReadOnlyList<string> transcriptChunks,
+        Uri endpointUri,
+        OllamaOptions options,
+        TimeSpan timeout,
+        int retryCount,
+        int retryBaseDelayMs,
+        int maxInputBytes,
+        string traceId,
+        CancellationToken cancellationToken)
+    {
+        if (transcriptChunks.Count == 0)
+        {
+            throw new AiSummaryProviderException(
+                AiSummaryErrorCode.ProviderFailed,
+                "Subtitle splitting produced no chunks.");
+        }
+
+        var partialSummaries = new List<string>(transcriptChunks.Count);
+        for (var index = 0; index < transcriptChunks.Count; index++)
+        {
+            var transcriptChunk = transcriptChunks[index];
+            var prompt = SummaryPromptBuilder.BuildChunkSummary(transcriptChunk, index + 1, transcriptChunks.Count);
+            var chunkSummary = await GenerateWithRetriesAsync(
+                endpointUri,
+                prompt,
+                options,
+                timeout,
+                retryCount,
+                retryBaseDelayMs,
+                traceId,
+                stage: "transcript_chunk",
+                stageIndex: index + 1,
+                stageCount: transcriptChunks.Count,
+                inputBytes: Encoding.UTF8.GetByteCount(transcriptChunk),
+                mergeRound: null,
+                cancellationToken);
+            partialSummaries.Add(chunkSummary);
+        }
+
+        return await MergeSummariesAsync(
+            partialSummaries,
+            endpointUri,
+            options,
+            timeout,
+            retryCount,
+            retryBaseDelayMs,
+            maxInputBytes,
+            traceId,
+            cancellationToken);
+    }
+
+    private async Task<string> MergeSummariesAsync(
+        IReadOnlyList<string> partialSummaries,
+        Uri endpointUri,
+        OllamaOptions options,
+        TimeSpan timeout,
+        int retryCount,
+        int retryBaseDelayMs,
+        int maxInputBytes,
+        string traceId,
+        CancellationToken cancellationToken)
+    {
+        if (partialSummaries.Count == 0)
+        {
+            throw new AiSummaryProviderException(
+                AiSummaryErrorCode.ProviderFailed,
+                "Partial summary list is empty.");
+        }
+
+        var current = partialSummaries.ToList();
+        var stalledMergeRounds = 0;
+        var mergeRound = 0;
+
+        while (current.Count > 1)
+        {
+            mergeRound++;
+            var batches = BuildMergeBatches(current, maxInputBytes);
+            if (batches.Count == current.Count)
+            {
+                stalledMergeRounds++;
+                if (stalledMergeRounds > 2)
+                {
+                    throw new AiSummaryProviderException(
+                        AiSummaryErrorCode.ProviderFailed,
+                        "Failed to compact partial summaries for final merge.");
+                }
+
+                current = await CondenseSummariesAsync(
+                    current,
+                    endpointUri,
+                    options,
+                    timeout,
+                    retryCount,
+                    retryBaseDelayMs,
+                    maxInputBytes,
+                    traceId,
+                    mergeRound,
+                    cancellationToken);
+                continue;
+            }
+
+            stalledMergeRounds = 0;
+            var merged = new List<string>(batches.Count);
+            for (var index = 0; index < batches.Count; index++)
+            {
+                var batch = batches[index];
+                var mergeInput = SummaryPromptBuilder.BuildMergeInput(batch);
+                var prompt = SummaryPromptBuilder.BuildMergePrompt(batch);
+                var mergedSummary = await GenerateWithRetriesAsync(
+                    endpointUri,
+                    prompt,
+                    options,
+                    timeout,
+                    retryCount,
+                    retryBaseDelayMs,
+                    traceId,
+                    stage: "merge_batch",
+                    stageIndex: index + 1,
+                    stageCount: batches.Count,
+                    inputBytes: Encoding.UTF8.GetByteCount(mergeInput),
+                    mergeRound,
+                    cancellationToken);
+                merged.Add(mergedSummary);
+            }
+
+            current = merged;
+        }
+
+        return current[0];
+    }
+
+    private async Task<List<string>> CondenseSummariesAsync(
+        IReadOnlyList<string> summaries,
+        Uri endpointUri,
+        OllamaOptions options,
+        TimeSpan timeout,
+        int retryCount,
+        int retryBaseDelayMs,
+        int maxInputBytes,
+        string traceId,
+        int mergeRound,
+        CancellationToken cancellationToken)
+    {
+        var targetBytes = Math.Max(256, maxInputBytes / 2);
+        var condensed = new List<string>(summaries.Count);
+
+        for (var index = 0; index < summaries.Count; index++)
+        {
+            var limitedSummary = SummaryInputLimiter.LimitUtf8(summaries[index], targetBytes, out _);
+            var prompt = SummaryPromptBuilder.BuildCondensePrompt(limitedSummary);
+            var condensedSummary = await GenerateWithRetriesAsync(
+                endpointUri,
+                prompt,
+                options,
+                timeout,
+                retryCount,
+                retryBaseDelayMs,
+                traceId,
+                stage: "condense_summary",
+                stageIndex: index + 1,
+                stageCount: summaries.Count,
+                inputBytes: Encoding.UTF8.GetByteCount(limitedSummary),
+                mergeRound,
+                cancellationToken);
+            condensed.Add(condensedSummary);
+        }
+
+        return condensed;
+    }
+
+    private async Task<string> GenerateWithRetriesAsync(
+        Uri endpointUri,
+        string prompt,
+        OllamaOptions options,
+        TimeSpan timeout,
+        int retryCount,
+        int retryBaseDelayMs,
+        string traceId,
+        string stage,
+        int stageIndex,
+        int stageCount,
+        int inputBytes,
+        int? mergeRound,
+        CancellationToken cancellationToken)
+    {
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "ollama_summary_stage_started",
+            traceId: traceId,
+            details: new
+            {
+                stage,
+                stageIndex,
+                stageCount,
+                inputBytes,
+                mergeRound
             },
             cancellationToken: cancellationToken);
 
@@ -88,23 +345,21 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
                 await _traceLogger.InfoAsync(
                     component: Component,
-                    message: "ollama_summary_completed",
+                    message: "ollama_summary_stage_completed",
                     traceId: traceId,
                     details: new
                     {
+                        stage,
+                        stageIndex,
+                        stageCount,
                         attempt,
-                        options.Model,
-                        summaryLength = summaryText.Length,
                         inputBytes,
-                        wasTruncated
+                        summaryLength = summaryText.Length,
+                        mergeRound
                     },
                     cancellationToken: cancellationToken);
 
-                return new SummaryResult(
-                    SummaryText: summaryText,
-                    Model: options.Model,
-                    Provider: "ollama",
-                    PromptVersion: SummaryPromptBuilder.PromptVersion);
+                return summaryText;
             }
             catch (AiSummaryProviderException ex) when (OllamaErrorMapper.IsTransient(ex.Code) && attempt < retryCount)
             {
@@ -113,28 +368,64 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     message: "ollama_summary_retry_scheduled",
                     exception: ex,
                     traceId: traceId,
-                    details: new { attempt, ex.Code },
+                    details: new
+                    {
+                        attempt,
+                        ex.Code,
+                        stage,
+                        stageIndex,
+                        stageCount,
+                        mergeRound
+                    },
                     cancellationToken: cancellationToken);
 
                 var delayMs = retryBaseDelayMs * (int)Math.Pow(2, attempt);
                 await Task.Delay(TimeSpan.FromMilliseconds(delayMs), cancellationToken);
-            }
-            catch (AiSummaryProviderException ex)
-            {
-                await _traceLogger.ErrorAsync(
-                    component: Component,
-                    message: "ollama_summary_failed",
-                    exception: ex,
-                    traceId: traceId,
-                    details: new { attempt, ex.Code, inputBytes, wasTruncated },
-                    cancellationToken: cancellationToken);
-                throw;
             }
         }
 
         throw new AiSummaryProviderException(
             AiSummaryErrorCode.ProviderFailed,
             "Ollama summary generation failed after retries.");
+    }
+
+    private static List<List<string>> BuildMergeBatches(IReadOnlyList<string> partialSummaries, int maxInputBytes)
+    {
+        var batches = new List<List<string>>();
+        var currentBatch = new List<string>();
+        var currentBytes = 0;
+
+        foreach (var summary in partialSummaries)
+        {
+            var normalized = summary.Trim();
+            if (normalized.Length == 0)
+            {
+                continue;
+            }
+
+            var estimatedBytes = EstimateMergeItemBytes(normalized);
+            if (currentBatch.Count > 0 && currentBytes + estimatedBytes > maxInputBytes)
+            {
+                batches.Add(currentBatch);
+                currentBatch = new List<string>();
+                currentBytes = 0;
+            }
+
+            currentBatch.Add(normalized);
+            currentBytes += estimatedBytes;
+        }
+
+        if (currentBatch.Count > 0)
+        {
+            batches.Add(currentBatch);
+        }
+
+        return batches;
+    }
+
+    private static int EstimateMergeItemBytes(string text)
+    {
+        return Encoding.UTF8.GetByteCount(text) + 32;
     }
 
     private async Task<string> SendGenerateRequestAsync(

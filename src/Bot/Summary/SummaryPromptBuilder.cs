@@ -17,9 +17,123 @@ public static class SummaryPromptBuilder
              Всегда отвечай на русском языке, даже если исходный транскрипт на другом языке.
              Пиши подробно, по фактам и не добавляй сведения, которых нет в транскрипте.
              Пользователь должен полностью понять основной смысл интервью или разговора.
+             Структурируй ответ с разделами "Ключевые тезисы" и "Вывод".
              
              Транскрипт:
              {transcript}
              """;
+    }
+
+    public static string BuildChunkSummary(string transcript, int chunkNumber, int chunkCount)
+    {
+        if (string.IsNullOrWhiteSpace(transcript))
+        {
+            throw new ArgumentException("Transcript text is required.", nameof(transcript));
+        }
+
+        if (chunkNumber <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(chunkNumber), "Chunk number must be greater than zero.");
+        }
+
+        if (chunkCount <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(chunkCount), "Chunk count must be greater than zero.");
+        }
+
+        if (chunkCount == 1)
+        {
+            return Build(transcript);
+        }
+
+        return
+            $"""
+             Ты делаешь резюме фрагмента длинного видеотранскрипта.
+             Всегда отвечай на русском языке, даже если исходный транскрипт на другом языке.
+             Пиши только по фактам, не добавляй сведения вне текста и не теряй имена, числа, договоренности и выводы.
+             Это фрагмент {chunkNumber} из {chunkCount}. Сделай самодостаточное резюме именно этого фрагмента, чтобы его потом можно было объединить с другими фрагментами.
+             
+             Фрагмент транскрипта:
+             {transcript}
+             """;
+    }
+
+    public static string BuildMergePrompt(IReadOnlyList<string> partialSummaries)
+    {
+        if (partialSummaries is null)
+        {
+            throw new ArgumentNullException(nameof(partialSummaries));
+        }
+
+        if (partialSummaries.Count == 0)
+        {
+            throw new ArgumentException("At least one partial summary is required.", nameof(partialSummaries));
+        }
+
+        var mergeInput = BuildMergeInput(partialSummaries);
+        return
+            $"""
+             Ты объединяешь несколько частичных резюме одного длинного видео в одно итоговое резюме.
+             Всегда отвечай на русском языке.
+             Удали повторы, сохрани ключевые факты, хронологию, причинно-следственные связи, имена, названия и числа.
+             Не упоминай, что текст был собран из частей, и не добавляй сведения вне исходных резюме.
+             
+             Частичные резюме:
+             {mergeInput}
+             """;
+    }
+
+    public static string BuildCondensePrompt(string summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary))
+        {
+            throw new ArgumentException("Summary text is required.", nameof(summary));
+        }
+
+        return
+            $"""
+             Сожми резюме ниже, не теряя фактов, имен, чисел и выводов.
+             Всегда отвечай на русском языке.
+             Удали повторы и второстепенные формулировки, оставь только плотную фактологичную версию текста.
+             
+             Резюме:
+             {summary}
+             """;
+    }
+
+    public static string BuildMergeInput(IReadOnlyList<string> partialSummaries)
+    {
+        if (partialSummaries is null)
+        {
+            throw new ArgumentNullException(nameof(partialSummaries));
+        }
+
+        if (partialSummaries.Count == 0)
+        {
+            throw new ArgumentException("At least one partial summary is required.", nameof(partialSummaries));
+        }
+
+        var builder = new System.Text.StringBuilder();
+        for (var index = 0; index < partialSummaries.Count; index++)
+        {
+            var summary = partialSummaries[index];
+            if (string.IsNullOrWhiteSpace(summary))
+            {
+                throw new ArgumentException("Partial summary cannot be blank.", nameof(partialSummaries));
+            }
+
+            if (builder.Length > 0)
+            {
+                builder.AppendLine();
+                builder.AppendLine();
+            }
+
+            builder.Append("Часть ");
+            builder.Append(index + 1);
+            builder.AppendLine(":");
+            builder.Append(summary.Trim());
+        }
+
+        return builder.ToString();
     }
 }
