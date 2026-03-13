@@ -313,6 +313,123 @@ public sealed class SummaryWorkerTests
     }
 
     [Fact]
+    public async Task Worker_WaitsForModelAvailability_EvenWhenGeneralRetriesDisabled()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await EnsureCreatedAsync(options);
+
+        var fixedNow = new DateTime(2026, 3, 10, 13, 30, 0, DateTimeKind.Utc);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
+        var requestId = await repository.CreatePendingRequestAsync(
+            telegramUserId: 1001,
+            telegramChatId: 2001,
+            videoUrl: "https://youtu.be/dQw4w9WgXcQ",
+            videoId: "dQw4w9WgXcQ",
+            traceId: "trace-waiting-model",
+            cancellationToken: CancellationToken.None);
+
+        var traceLogger = new TestTraceLogger();
+        using var worker = new SummaryWorker(
+            repository,
+            new TestSubtitleProvider(new SubtitleResult("subtitle text", "ru", "auto", "<xml/>")),
+            new TestAiSummaryProvider(new AiSummaryProviderException(AiSummaryErrorCode.ModelUnavailable, "model unavailable")),
+            new TestNotifier(),
+            new TestMessageBuilder(),
+            traceLogger,
+            new FakeClock(fixedNow),
+            Options.Create(CreateWorkerOptions(maxRetryCount: 0, maxModelUnavailableWaitMs: 1_000)));
+
+        await worker.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await WaitForStatusAsync(options, requestId, "WaitingModel");
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        await using var verifyContext = new AppDbContext(options);
+        var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
+
+        Assert.Equal("WaitingModel", request.Status);
+        Assert.Equal(1, request.RetryCount);
+        Assert.Equal(fixedNow.AddMilliseconds(200), request.NextRetryAt);
+        Assert.Equal("model unavailable", request.LastModelError);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "request_waiting_model" && x.RequestId == requestId);
+    }
+
+    [Fact]
+    public async Task Worker_FailsModelUnavailable_WhenMaxModelWaitExceeded()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await EnsureCreatedAsync(options);
+
+        var fixedNow = new DateTime(2026, 3, 10, 13, 45, 0, DateTimeKind.Utc);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
+        var requestId = await repository.CreatePendingRequestAsync(
+            telegramUserId: 1001,
+            telegramChatId: 2001,
+            videoUrl: "https://youtu.be/dQw4w9WgXcQ",
+            videoId: "dQw4w9WgXcQ",
+            traceId: "trace-model-timeout",
+            cancellationToken: CancellationToken.None);
+
+        await repository.MarkWaitingModelAsync(
+            requestId,
+            "trace-model-timeout",
+            retryCount: 1,
+            nextRetryAt: fixedNow,
+            lastModelError: "previous unavailable",
+            cancellationToken: CancellationToken.None);
+
+        var traceLogger = new TestTraceLogger();
+        using var worker = new SummaryWorker(
+            repository,
+            new TestSubtitleProvider(new SubtitleResult("subtitle text", "ru", "auto", "<xml/>")),
+            new TestAiSummaryProvider(new AiSummaryProviderException(AiSummaryErrorCode.ModelUnavailable, "model unavailable")),
+            new TestNotifier(),
+            new TestMessageBuilder(),
+            traceLogger,
+            new FakeClock(fixedNow),
+            Options.Create(CreateWorkerOptions(maxRetryCount: 0, maxModelUnavailableWaitMs: 500)));
+
+        await worker.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await WaitForStatusAsync(options, requestId, "Failed");
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        await using var verifyContext = new AppDbContext(options);
+        var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
+
+        Assert.Equal("Failed", request.Status);
+        Assert.Equal("ai.model_unavailable", request.ErrorCode);
+        Assert.Contains("Maximum wait time for model availability", request.ErrorMessage, StringComparison.Ordinal);
+        Assert.Equal("model unavailable", request.LastModelError);
+        Assert.Equal(1, request.RetryCount);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "request_failed" && x.RequestId == requestId);
+    }
+
+    [Fact]
     public async Task Worker_MapsSubtitleFailure_ToFailed()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -372,14 +489,20 @@ public sealed class SummaryWorkerTests
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_failed" && x.RequestId == requestId);
     }
 
-    private static WorkerOptions CreateWorkerOptions()
+    private static WorkerOptions CreateWorkerOptions(
+        int pollIntervalMs = 10,
+        int batchSize = 1,
+        int maxRetryCount = 3,
+        int retryBaseDelayMs = 200,
+        int maxModelUnavailableWaitMs = 259_200_000)
     {
         return new WorkerOptions
         {
-            PollIntervalMs = 10,
-            BatchSize = 1,
-            MaxRetryCount = 3,
-            RetryBaseDelayMs = 200
+            PollIntervalMs = pollIntervalMs,
+            BatchSize = batchSize,
+            MaxRetryCount = maxRetryCount,
+            RetryBaseDelayMs = retryBaseDelayMs,
+            MaxModelUnavailableWaitMs = maxModelUnavailableWaitMs
         };
     }
 

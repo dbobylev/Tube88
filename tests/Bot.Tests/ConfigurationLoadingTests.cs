@@ -1,5 +1,6 @@
 using Bot.Summary;
 using Bot.Telegram;
+using Bot.Worker;
 using Microsoft.Extensions.Configuration;
 
 namespace Bot.Tests;
@@ -81,6 +82,32 @@ public sealed class ConfigurationLoadingTests
         Assert.Equal("python", options.PythonBinaryPath);
         Assert.Equal("Tools/custom_formatter.py", options.ScriptPath);
         Assert.Equal(42, options.TimeoutSeconds);
+    }
+
+    [Fact]
+    public void WorkerOptions_Bind_UsesDotEnvStyleKeys()
+    {
+        var path = CreateDotEnvFile(
+            """
+            Worker__PollIntervalMs=1500
+            Worker__BatchSize=4
+            Worker__MaxRetryCount=9
+            Worker__RetryBaseDelayMs=250
+            Worker__MaxModelUnavailableWaitMs=123456
+            """);
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(Bot.Configuration.DotEnvLoader.Load(path))
+            .Build();
+
+        var options = new WorkerOptions();
+        configuration.GetSection("Worker").Bind(options);
+
+        Assert.Equal(1500, options.PollIntervalMs);
+        Assert.Equal(4, options.BatchSize);
+        Assert.Equal(9, options.MaxRetryCount);
+        Assert.Equal(250, options.RetryBaseDelayMs);
+        Assert.Equal(123456, options.MaxModelUnavailableWaitMs);
     }
 
     private static string CreateDotEnvFile(string content)

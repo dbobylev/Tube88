@@ -12,6 +12,7 @@ public class SummaryWorker : BackgroundService
 {
     private const string Component = "worker.summary_pipeline";
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan DefaultMaxModelUnavailableWait = TimeSpan.FromDays(3);
 
     private readonly IRequestRepository _requestRepository;
     private readonly ISubtitleProvider _subtitleProvider;
@@ -56,7 +57,8 @@ public class SummaryWorker : BackgroundService
                 normalized.PollIntervalMs,
                 normalized.BatchSize,
                 normalized.MaxRetryCount,
-                normalized.RetryBaseDelayMs
+                normalized.RetryBaseDelayMs,
+                normalized.MaxModelUnavailableWaitMs
             },
             cancellationToken: stoppingToken);
 
@@ -407,13 +409,20 @@ public class SummaryWorker : BackgroundService
         WorkerOptions options,
         CancellationToken cancellationToken)
     {
-        if (!TryGetRetry(request.RetryCount, options, out var retryCount, out var nextRetryAt))
+        if (!TryGetModelUnavailableRetry(
+                request.RetryCount,
+                options,
+                out var retryCount,
+                out var nextRetryAt,
+                out var accumulatedWait))
         {
+            var maxWait = TimeSpan.FromMilliseconds(options.MaxModelUnavailableWaitMs);
+            var failureMessage = BuildModelWaitTimeoutMessage(exception.Message, maxWait);
             await _requestRepository.MarkFailedAsync(
                 request.Id,
                 request.TraceId,
                 MapAiErrorCode(exception.Code),
-                LimitErrorMessage(exception.Message),
+                LimitErrorMessage(failureMessage),
                 retryCount: request.RetryCount,
                 lastModelError: LimitErrorMessage(exception.Message),
                 cancellationToken: cancellationToken);
@@ -427,7 +436,10 @@ public class SummaryWorker : BackgroundService
                 details: new
                 {
                     errorCode = MapAiErrorCode(exception.Code),
-                    stage = "summary"
+                    stage = "summary",
+                    reason = "model_wait_limit_exceeded",
+                    retryCount = request.RetryCount,
+                    maxModelUnavailableWaitMs = options.MaxModelUnavailableWaitMs
                 },
                 cancellationToken: cancellationToken);
             return;
@@ -452,7 +464,9 @@ public class SummaryWorker : BackgroundService
             {
                 retryCount,
                 nextRetryAt,
-                errorCode = MapAiErrorCode(exception.Code)
+                errorCode = MapAiErrorCode(exception.Code),
+                accumulatedWaitMs = (long)accumulatedWait.TotalMilliseconds,
+                maxModelUnavailableWaitMs = options.MaxModelUnavailableWaitMs
             },
             cancellationToken: cancellationToken);
     }
@@ -584,11 +598,57 @@ public class SummaryWorker : BackgroundService
             return false;
         }
 
-        var exponent = Math.Max(0, retryCount - 1);
-        var delayMs = options.RetryBaseDelayMs * Math.Pow(2, exponent);
-        var cappedDelayMs = Math.Min(delayMs, MaxRetryDelay.TotalMilliseconds);
-        nextRetryAt = _clock.UtcNow.AddMilliseconds(cappedDelayMs);
+        var retryDelay = CalculateRetryDelay(retryCount, options.RetryBaseDelayMs);
+        nextRetryAt = _clock.UtcNow.Add(retryDelay);
         return true;
+    }
+
+    private bool TryGetModelUnavailableRetry(
+        int currentRetryCount,
+        WorkerOptions options,
+        out int retryCount,
+        out DateTime nextRetryAt,
+        out TimeSpan accumulatedWait)
+    {
+        retryCount = currentRetryCount + 1;
+
+        var maxWait = TimeSpan.FromMilliseconds(options.MaxModelUnavailableWaitMs);
+        var retryDelay = CalculateRetryDelay(retryCount, options.RetryBaseDelayMs);
+        accumulatedWait = CalculateAccumulatedRetryDelay(retryCount, options.RetryBaseDelayMs, maxWait);
+        if (accumulatedWait > maxWait)
+        {
+            nextRetryAt = default;
+            return false;
+        }
+
+        nextRetryAt = _clock.UtcNow.Add(retryDelay);
+        return true;
+    }
+
+    private static TimeSpan CalculateRetryDelay(int retryCount, int retryBaseDelayMs)
+    {
+        var exponent = Math.Max(0, retryCount - 1);
+        var delayMs = retryBaseDelayMs * Math.Pow(2, exponent);
+        var cappedDelayMs = Math.Min(delayMs, MaxRetryDelay.TotalMilliseconds);
+        return TimeSpan.FromMilliseconds(cappedDelayMs);
+    }
+
+    private static TimeSpan CalculateAccumulatedRetryDelay(
+        int retryCount,
+        int retryBaseDelayMs,
+        TimeSpan maxWait)
+    {
+        var totalDelayMs = 0d;
+        for (var currentRetry = 1; currentRetry <= retryCount; currentRetry++)
+        {
+            totalDelayMs += CalculateRetryDelay(currentRetry, retryBaseDelayMs).TotalMilliseconds;
+            if (totalDelayMs > maxWait.TotalMilliseconds)
+            {
+                break;
+            }
+        }
+
+        return TimeSpan.FromMilliseconds(totalDelayMs);
     }
 
     private static WorkerOptions Normalize(WorkerOptions options)
@@ -598,13 +658,21 @@ public class SummaryWorker : BackgroundService
             PollIntervalMs = options.PollIntervalMs <= 0 ? 1000 : options.PollIntervalMs,
             BatchSize = options.BatchSize <= 0 ? 1 : options.BatchSize,
             MaxRetryCount = Math.Max(0, options.MaxRetryCount),
-            RetryBaseDelayMs = options.RetryBaseDelayMs <= 0 ? 30000 : options.RetryBaseDelayMs
+            RetryBaseDelayMs = options.RetryBaseDelayMs <= 0 ? 30000 : options.RetryBaseDelayMs,
+            MaxModelUnavailableWaitMs = options.MaxModelUnavailableWaitMs <= 0
+                ? (int)DefaultMaxModelUnavailableWait.TotalMilliseconds
+                : options.MaxModelUnavailableWaitMs
         };
     }
 
     private static string LimitErrorMessage(string message)
     {
         return message.Length <= 1000 ? message : message[..1000];
+    }
+
+    private static string BuildModelWaitTimeoutMessage(string providerMessage, TimeSpan maxWait)
+    {
+        return $"{providerMessage} Maximum wait time for model availability ({maxWait:c}) was exceeded.";
     }
 
     private static string MapAiErrorCode(AiSummaryErrorCode code)

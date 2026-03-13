@@ -44,7 +44,8 @@
 1. Initial delay: 30 seconds.
 2. Formula: `next_delay = min(30s * 2^retry_count, 15m)`.
 3. Jitter: `0..20%` randomization.
-4. `retry_count` resets to `0` after successful completion.
+4. Maximum total waiting time for model availability: 3 days.
+5. `retry_count` resets to `0` after successful completion.
 
 ## 5. Idempotency Rules
 
