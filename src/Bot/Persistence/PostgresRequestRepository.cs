@@ -207,6 +207,21 @@ public sealed class PostgresRequestRepository : IRequestRepository
             .SingleOrDefaultAsync(cancellationToken);
     }
 
+    public async Task<SummaryRequestFailureInfo?> GetFailureInfoAsync(Guid requestId, CancellationToken cancellationToken)
+    {
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await dbContext.SummaryRequests
+            .AsNoTracking()
+            .Where(x => x.Id == requestId)
+            .Select(x => new SummaryRequestFailureInfo(
+                x.TelegramChatId,
+                x.Status,
+                x.ErrorCode,
+                x.ErrorMessage))
+            .SingleOrDefaultAsync(cancellationToken);
+    }
+
     public async Task MarkCompletedAsync(
         Guid requestId,
         string traceId,

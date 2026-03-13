@@ -139,6 +139,11 @@ public sealed class TelegramBotRunnerTests
             throw new NotSupportedException();
         }
 
+        public Task<SummaryRequestFailureInfo?> GetFailureInfoAsync(Guid requestId, CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+
         public Task MarkCompletedAsync(Guid requestId, string traceId, int deliveredMessageCount, CancellationToken cancellationToken)
         {
             throw new NotSupportedException();

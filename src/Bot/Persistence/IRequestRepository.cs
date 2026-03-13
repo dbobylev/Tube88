@@ -20,6 +20,8 @@ public interface IRequestRepository
 
     Task<SummaryContentData?> GetSummaryContentAsync(Guid requestId, CancellationToken cancellationToken);
 
+    Task<SummaryRequestFailureInfo?> GetFailureInfoAsync(Guid requestId, CancellationToken cancellationToken);
+
     Task MarkCompletedAsync(
         Guid requestId,
         string traceId,

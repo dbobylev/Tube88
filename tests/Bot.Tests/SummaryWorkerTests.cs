@@ -216,11 +216,12 @@ public sealed class SummaryWorkerTests
             cancellationToken: CancellationToken.None);
 
         var traceLogger = new TestTraceLogger();
+        var notifier = new TestNotifier();
         using var worker = new SummaryWorker(
             repository,
             new TestSubtitleProvider(new SubtitleResult("subtitle text", "en", "auto", "<xml/>")),
             new TestAiSummaryProvider(new SummaryResult("summary text", "llama3", "ollama", "v1")),
-            new TestNotifier(),
+            notifier,
             new TestMessageBuilder(new TelegramMarkdownFormattingException("formatter failed")),
             traceLogger,
             new FakeClock(fixedNow),
@@ -250,6 +251,7 @@ public sealed class SummaryWorkerTests
         Assert.Equal(fixedNow.AddMilliseconds(200), request.NextRetryAt);
         Assert.Equal("delivery.telegram_send_failed", request.ErrorCode);
         Assert.Equal("summary text", content.SummaryText);
+        Assert.Empty(notifier.Messages);
         Assert.DoesNotContain("DeliverySucceeded", events);
         Assert.Contains(traceLogger.Entries, x => x.Message == "delivery_failed" && x.RequestId == requestId);
     }
@@ -276,11 +278,12 @@ public sealed class SummaryWorkerTests
             traceId: "trace-456",
             cancellationToken: CancellationToken.None);
 
+        var notifier = new TestNotifier();
         using var worker = new SummaryWorker(
             repository,
             new TestSubtitleProvider(new SubtitleResult("subtitle text", "ru", "auto", "<xml/>")),
             new TestAiSummaryProvider(new AiSummaryProviderException(AiSummaryErrorCode.ModelUnavailable, "model unavailable")),
-            new TestNotifier(),
+            notifier,
             new TestMessageBuilder(),
             new TestTraceLogger(),
             new FakeClock(fixedNow),
@@ -308,6 +311,7 @@ public sealed class SummaryWorkerTests
         Assert.Equal(1, request.RetryCount);
         Assert.Equal(fixedNow.AddMilliseconds(200), request.NextRetryAt);
         Assert.Equal("model unavailable", request.LastModelError);
+        Assert.Empty(notifier.Messages);
         Assert.Contains("ModelUnavailable", events);
         Assert.Contains("RetryScheduled", events);
     }
@@ -335,11 +339,12 @@ public sealed class SummaryWorkerTests
             cancellationToken: CancellationToken.None);
 
         var traceLogger = new TestTraceLogger();
+        var notifier = new TestNotifier();
         using var worker = new SummaryWorker(
             repository,
             new TestSubtitleProvider(new SubtitleResult("subtitle text", "ru", "auto", "<xml/>")),
             new TestAiSummaryProvider(new AiSummaryProviderException(AiSummaryErrorCode.ModelUnavailable, "model unavailable")),
-            new TestNotifier(),
+            notifier,
             new TestMessageBuilder(),
             traceLogger,
             new FakeClock(fixedNow),
@@ -363,6 +368,7 @@ public sealed class SummaryWorkerTests
         Assert.Equal(1, request.RetryCount);
         Assert.Equal(fixedNow.AddMilliseconds(200), request.NextRetryAt);
         Assert.Equal("model unavailable", request.LastModelError);
+        Assert.Empty(notifier.Messages);
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_waiting_model" && x.RequestId == requestId);
     }
 
@@ -397,11 +403,12 @@ public sealed class SummaryWorkerTests
             cancellationToken: CancellationToken.None);
 
         var traceLogger = new TestTraceLogger();
+        var notifier = new TestNotifier();
         using var worker = new SummaryWorker(
             repository,
             new TestSubtitleProvider(new SubtitleResult("subtitle text", "ru", "auto", "<xml/>")),
             new TestAiSummaryProvider(new AiSummaryProviderException(AiSummaryErrorCode.ModelUnavailable, "model unavailable")),
-            new TestNotifier(),
+            notifier,
             new TestMessageBuilder(),
             traceLogger,
             new FakeClock(fixedNow),
@@ -426,6 +433,11 @@ public sealed class SummaryWorkerTests
         Assert.Contains("Maximum wait time for model availability", request.ErrorMessage, StringComparison.Ordinal);
         Assert.Equal("model unavailable", request.LastModelError);
         Assert.Equal(1, request.RetryCount);
+        Assert.Single(notifier.Messages);
+        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
+        Assert.Contains("Status: Failed", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Contains("ErrorCode: ai.model_unavailable", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Contains($"ErrorMessage: {request.ErrorMessage}", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_failed" && x.RequestId == requestId);
     }
 
@@ -452,11 +464,12 @@ public sealed class SummaryWorkerTests
             cancellationToken: CancellationToken.None);
 
         var traceLogger = new TestTraceLogger();
+        var notifier = new TestNotifier();
         using var worker = new SummaryWorker(
             repository,
             new TestSubtitleProvider(new SubtitleProviderException(SubtitleErrorCode.NoSubtitles, "no subtitles")),
             new TestAiSummaryProvider(new SummaryResult("unused", "llama3", "ollama", "v1")),
-            new TestNotifier(),
+            notifier,
             new TestMessageBuilder(),
             traceLogger,
             new FakeClock(fixedNow),
@@ -485,8 +498,66 @@ public sealed class SummaryWorkerTests
         Assert.Equal("subtitle.no_subtitles", request.ErrorCode);
         Assert.Equal("no subtitles", request.ErrorMessage);
         Assert.Null(content);
+        Assert.Single(notifier.Messages);
+        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
+        Assert.Contains("Status: Failed", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Contains("ErrorCode: subtitle.no_subtitles", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Contains("ErrorMessage: no subtitles", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
         Assert.Contains("NonRecoverableError", events);
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_failed" && x.RequestId == requestId);
+    }
+
+    [Fact]
+    public async Task Worker_LeavesRequestFailed_WhenFailureNotificationSendFails()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await EnsureCreatedAsync(options);
+
+        var fixedNow = new DateTime(2026, 3, 10, 14, 15, 0, DateTimeKind.Utc);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
+        var requestId = await repository.CreatePendingRequestAsync(
+            telegramUserId: 1001,
+            telegramChatId: 2001,
+            videoUrl: "https://youtu.be/dQw4w9WgXcQ",
+            videoId: "dQw4w9WgXcQ",
+            traceId: "trace-failure-notify",
+            cancellationToken: CancellationToken.None);
+
+        var traceLogger = new TestTraceLogger();
+        using var worker = new SummaryWorker(
+            repository,
+            new TestSubtitleProvider(new SubtitleProviderException(SubtitleErrorCode.NoSubtitles, "no subtitles")),
+            new TestAiSummaryProvider(new SummaryResult("unused", "llama3", "ollama", "v1")),
+            new TestNotifier(new InvalidOperationException("telegram unavailable")),
+            new TestMessageBuilder(),
+            traceLogger,
+            new FakeClock(fixedNow),
+            Options.Create(CreateWorkerOptions()));
+
+        await worker.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await WaitForStatusAsync(options, requestId, "Failed");
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        await using var verifyContext = new AppDbContext(options);
+        var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
+
+        Assert.Equal("Failed", request.Status);
+        Assert.Equal("subtitle.no_subtitles", request.ErrorCode);
+        Assert.Equal("no subtitles", request.ErrorMessage);
+        Assert.Contains(traceLogger.Entries, x => x.Message == "failure_notification_failed" && x.RequestId == requestId);
     }
 
     private static WorkerOptions CreateWorkerOptions(

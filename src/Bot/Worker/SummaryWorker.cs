@@ -178,22 +178,14 @@ public class SummaryWorker : BackgroundService
         }
         catch (Exception ex)
         {
-            await _requestRepository.MarkFailedAsync(
-                request.Id,
-                request.TraceId,
+            await MarkFailedAndNotifyAsync(
+                request,
                 errorCode: "worker.unexpected_error",
-                errorMessage: LimitErrorMessage(ex.Message),
+                errorMessage: ex.Message,
                 retryCount: request.RetryCount,
                 lastModelError: null,
-                cancellationToken: cancellationToken);
-
-            await _traceLogger.ErrorAsync(
-                component: Component,
-                message: "request_failed",
                 exception: ex,
-                traceId: request.TraceId,
-                requestId: request.Id,
-                details: new { errorCode = "worker.unexpected_error", stage = "worker" },
+                stage: "worker",
                 cancellationToken: cancellationToken);
         }
     }
@@ -380,27 +372,15 @@ public class SummaryWorker : BackgroundService
             return;
         }
 
-        await _requestRepository.MarkFailedAsync(
-            request.Id,
-            request.TraceId,
+        await MarkFailedAndNotifyAsync(
+            request,
             MapSubtitleErrorCode(exception.Code),
-            LimitErrorMessage(exception.Message),
-            retryCount: request.RetryCount,
+            exception.Message,
+            request.RetryCount,
             lastModelError: null,
-            cancellationToken: cancellationToken);
-
-        await _traceLogger.ErrorAsync(
-            component: Component,
-            message: "request_failed",
-            exception: exception,
-            traceId: request.TraceId,
-            requestId: request.Id,
-            details: new
-            {
-                errorCode = MapSubtitleErrorCode(exception.Code),
-                stage = "subtitles"
-            },
-            cancellationToken: cancellationToken);
+            exception,
+            stage: "subtitles",
+            cancellationToken);
     }
 
     private async Task HandleModelUnavailableAsync(
@@ -418,30 +398,15 @@ public class SummaryWorker : BackgroundService
         {
             var maxWait = TimeSpan.FromMilliseconds(options.MaxModelUnavailableWaitMs);
             var failureMessage = BuildModelWaitTimeoutMessage(exception.Message, maxWait);
-            await _requestRepository.MarkFailedAsync(
-                request.Id,
-                request.TraceId,
+            await MarkFailedAndNotifyAsync(
+                request,
                 MapAiErrorCode(exception.Code),
-                LimitErrorMessage(failureMessage),
-                retryCount: request.RetryCount,
-                lastModelError: LimitErrorMessage(exception.Message),
-                cancellationToken: cancellationToken);
-
-            await _traceLogger.ErrorAsync(
-                component: Component,
-                message: "request_failed",
-                exception: exception,
-                traceId: request.TraceId,
-                requestId: request.Id,
-                details: new
-                {
-                    errorCode = MapAiErrorCode(exception.Code),
-                    stage = "summary",
-                    reason = "model_wait_limit_exceeded",
-                    retryCount = request.RetryCount,
-                    maxModelUnavailableWaitMs = options.MaxModelUnavailableWaitMs
-                },
-                cancellationToken: cancellationToken);
+                failureMessage,
+                request.RetryCount,
+                lastModelError: exception.Message,
+                exception,
+                stage: "summary",
+                cancellationToken);
             return;
         }
 
@@ -506,27 +471,15 @@ public class SummaryWorker : BackgroundService
             return;
         }
 
-        await _requestRepository.MarkFailedAsync(
-            request.Id,
-            request.TraceId,
+        await MarkFailedAndNotifyAsync(
+            request,
             MapAiErrorCode(exception.Code),
-            LimitErrorMessage(exception.Message),
-            retryCount: request.RetryCount,
+            exception.Message,
+            request.RetryCount,
             lastModelError: null,
-            cancellationToken: cancellationToken);
-
-        await _traceLogger.ErrorAsync(
-            component: Component,
-            message: "request_failed",
-            exception: exception,
-            traceId: request.TraceId,
-            requestId: request.Id,
-            details: new
-            {
-                errorCode = MapAiErrorCode(exception.Code),
-                stage = "summary"
-            },
-            cancellationToken: cancellationToken);
+            exception,
+            stage: "summary",
+            cancellationToken);
     }
 
     private async Task HandleDeliveryExceptionAsync(
@@ -564,29 +517,85 @@ public class SummaryWorker : BackgroundService
             return;
         }
 
+        await MarkFailedAndNotifyAsync(
+            request,
+            errorCode: "delivery.telegram_send_failed",
+            errorMessage: exception.Message,
+            retryCount: request.RetryCount,
+            lastModelError: null,
+            exception: exception,
+            stage: "delivery",
+            cancellationToken: cancellationToken);
+    }
+
+    private async Task MarkFailedAndNotifyAsync(
+        SummaryRequestWorkItem request,
+        string errorCode,
+        string errorMessage,
+        int retryCount,
+        string? lastModelError,
+        Exception exception,
+        string stage,
+        CancellationToken cancellationToken)
+    {
         await _requestRepository.MarkFailedAsync(
             request.Id,
             request.TraceId,
-            errorCode: "delivery.telegram_send_failed",
-            errorMessage: LimitErrorMessage(exception.Message),
-            retryCount: request.RetryCount,
-            lastModelError: null,
-            cancellationToken: cancellationToken);
+            errorCode,
+            LimitErrorMessage(errorMessage),
+            retryCount,
+            lastModelError is null ? null : LimitErrorMessage(lastModelError),
+            cancellationToken);
 
         await _traceLogger.ErrorAsync(
             component: Component,
-            message: "delivery_failed",
+            message: "request_failed",
             exception: exception,
             traceId: request.TraceId,
             requestId: request.Id,
-            details: new
-            {
-                request.VideoId,
-                request.TelegramChatId,
-                errorCode = "delivery.telegram_send_failed",
-                retryCount = request.RetryCount
-            },
+            details: new { errorCode, stage },
             cancellationToken: cancellationToken);
+
+        await TrySendFailureNotificationAsync(request.Id, request.TraceId, cancellationToken);
+    }
+
+    private async Task TrySendFailureNotificationAsync(
+        Guid requestId,
+        string traceId,
+        CancellationToken cancellationToken)
+    {
+        var failure = await _requestRepository.GetFailureInfoAsync(requestId, cancellationToken);
+        if (failure is null || !string.Equals(failure.Status, "Failed", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        try
+        {
+            await _telegramNotifier.SendMessageAsync(
+                failure.TelegramChatId,
+                TelegramOutgoingMessage.PlainText(BuildFailureNotificationMessage(requestId, failure)),
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await _traceLogger.ErrorAsync(
+                component: Component,
+                message: "failure_notification_failed",
+                exception: ex,
+                traceId: traceId,
+                requestId: requestId,
+                details: new
+                {
+                    failure.TelegramChatId,
+                    failure.ErrorCode
+                },
+                cancellationToken: cancellationToken);
+        }
     }
 
     private bool TryGetRetry(int currentRetryCount, WorkerOptions options, out int retryCount, out DateTime nextRetryAt)
@@ -673,6 +682,16 @@ public class SummaryWorker : BackgroundService
     private static string BuildModelWaitTimeoutMessage(string providerMessage, TimeSpan maxWait)
     {
         return $"{providerMessage} Maximum wait time for model availability ({maxWait:c}) was exceeded.";
+    }
+
+    private static string BuildFailureNotificationMessage(Guid requestId, SummaryRequestFailureInfo failure)
+    {
+        return
+            $"Запрос завершился с ошибкой.\n" +
+            $"RequestId: {requestId}\n" +
+            $"Status: {failure.Status}\n" +
+            $"ErrorCode: {failure.ErrorCode ?? "unknown"}\n" +
+            $"ErrorMessage: {failure.ErrorMessage ?? "unknown"}";
     }
 
     private static string MapAiErrorCode(AiSummaryErrorCode code)
