@@ -22,24 +22,38 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
             ? EmptySummary
             : summaryText.Trim();
         var maxChunkLength = MaxMessageLength - ContinuationHeaderTemplate.Length;
-        var chunks = await _formatter.FormatAsync(normalizedSummary, maxChunkLength, cancellationToken);
-        var messages = new List<TelegramOutgoingMessage>(chunks.Count);
 
-        for (var index = 0; index < chunks.Count; index++)
+        while (maxChunkLength > 0)
         {
-            var header = BuildHeader(requestId, index, chunks.Count);
-            var text = header + chunks[index];
+            var chunks = await _formatter.FormatAsync(normalizedSummary, maxChunkLength, cancellationToken);
+            var messages = new List<TelegramOutgoingMessage>(chunks.Count);
+            var maxOverflow = 0;
 
-            if (text.Length > MaxMessageLength)
+            for (var index = 0; index < chunks.Count; index++)
             {
-                throw new TelegramMarkdownFormattingException(
-                    $"Formatted Telegram message exceeded the {MaxMessageLength}-character limit.");
+                var header = BuildHeader(requestId, index, chunks.Count);
+                var text = header + chunks[index];
+                var overflow = text.Length - MaxMessageLength;
+
+                if (overflow > 0)
+                {
+                    maxOverflow = Math.Max(maxOverflow, overflow);
+                    continue;
+                }
+
+                messages.Add(TelegramOutgoingMessage.MarkdownV2(text));
             }
 
-            messages.Add(TelegramOutgoingMessage.MarkdownV2(text));
+            if (maxOverflow == 0)
+            {
+                return messages;
+            }
+
+            maxChunkLength -= maxOverflow;
         }
 
-        return messages;
+        throw new TelegramMarkdownFormattingException(
+            $"Formatted Telegram message exceeded the {MaxMessageLength}-character limit.");
     }
 
     private static string BuildHeader(Guid requestId, int index, int totalCount)

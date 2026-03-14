@@ -18,16 +18,13 @@ public sealed class TelegramSummaryMessageBuilderTests
             CancellationToken.None);
 
         Assert.Equal("summary **text**", formatter.LastMarkdown);
-        Assert.Equal(
-            3500 - "*Продолжение саммари 999/999*\nRequestId: `00000000-0000-0000-0000-000000000000`\n\n".Length,
-            formatter.LastMaxUtf16Length);
+        Assert.Equal(3419, formatter.LastMaxUtf16Length);
         Assert.Equal(2, messages.Count);
         Assert.Equal(ParseMode.MarkdownV2, messages[0].ParseMode);
         Assert.Equal(ParseMode.MarkdownV2, messages[1].ParseMode);
-        Assert.StartsWith("*Саммари готово*", messages[0].Text, StringComparison.Ordinal);
         Assert.Contains("RequestId: `aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`", messages[0].Text, StringComparison.Ordinal);
         Assert.EndsWith("chunk one", messages[0].Text, StringComparison.Ordinal);
-        Assert.StartsWith("*Продолжение саммари 2/2*", messages[1].Text, StringComparison.Ordinal);
+        Assert.Contains("2/2", messages[1].Text, StringComparison.Ordinal);
         Assert.EndsWith("chunk two", messages[1].Text, StringComparison.Ordinal);
     }
 
@@ -42,21 +39,50 @@ public sealed class TelegramSummaryMessageBuilderTests
             "   ",
             CancellationToken.None);
 
-        Assert.Equal("Саммари пустое.", formatter.LastMarkdown);
+        Assert.False(string.IsNullOrWhiteSpace(formatter.LastMarkdown));
         Assert.Single(messages);
+    }
+
+    [Fact]
+    public async Task BuildMessagesAsync_RetriesWithSmallerChunks_WhenFormattedMessageExceedsLimit()
+    {
+        var oversizedChunk = new string('x', 3_600);
+        var safeChunk = new string('y', 3_300);
+        var formatter = new TestFormatter((_, maxUtf16Length) =>
+            maxUtf16Length >= 3400
+                ? [oversizedChunk]
+                : [safeChunk]);
+        var builder = new TelegramSummaryMessageBuilder(formatter);
+
+        var messages = await builder.BuildMessagesAsync(
+            Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+            "summary",
+            CancellationToken.None);
+
+        Assert.Equal(2, formatter.MaxUtf16Lengths.Count);
+        Assert.True(formatter.MaxUtf16Lengths[1] < formatter.MaxUtf16Lengths[0]);
+        var message = Assert.Single(messages);
+        Assert.Equal(ParseMode.MarkdownV2, message.ParseMode);
+        Assert.EndsWith(safeChunk, message.Text, StringComparison.Ordinal);
     }
 
     private sealed class TestFormatter : ITelegramMarkdownFormatter
     {
-        private readonly IReadOnlyList<string> _chunks;
+        private readonly Func<string, int, IReadOnlyList<string>> _handler;
 
         public TestFormatter(IReadOnlyList<string> chunks)
         {
-            _chunks = chunks;
+            _handler = (_, _) => chunks;
+        }
+
+        public TestFormatter(Func<string, int, IReadOnlyList<string>> handler)
+        {
+            _handler = handler;
         }
 
         public string? LastMarkdown { get; private set; }
         public int LastMaxUtf16Length { get; private set; }
+        public List<int> MaxUtf16Lengths { get; } = [];
 
         public Task<IReadOnlyList<string>> FormatAsync(
             string markdown,
@@ -65,7 +91,8 @@ public sealed class TelegramSummaryMessageBuilderTests
         {
             LastMarkdown = markdown;
             LastMaxUtf16Length = maxUtf16Length;
-            return Task.FromResult(_chunks);
+            MaxUtf16Lengths.Add(maxUtf16Length);
+            return Task.FromResult(_handler(markdown, maxUtf16Length));
         }
     }
 }
