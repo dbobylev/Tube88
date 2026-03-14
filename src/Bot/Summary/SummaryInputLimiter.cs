@@ -4,9 +4,6 @@ namespace Bot.Summary;
 
 public static class SummaryInputLimiter
 {
-    private const int PreferredBreakMinimumNumerator = 3;
-    private const int PreferredBreakMinimumDenominator = 4;
-
     public static string LimitUtf8(string input, int maxBytes, out bool truncated)
     {
         if (input is null)
@@ -68,6 +65,13 @@ public static class SummaryInputLimiter
             return [];
         }
 
+        var totalBytes = Encoding.UTF8.GetByteCount(input);
+        if (totalBytes <= maxBytes)
+        {
+            var normalized = input.Trim();
+            return string.IsNullOrWhiteSpace(normalized) ? [] : [normalized];
+        }
+
         var chunks = new List<string>();
         var start = 0;
 
@@ -79,6 +83,18 @@ public static class SummaryInputLimiter
                 break;
             }
 
+            var remainingBytes = Encoding.UTF8.GetByteCount(input.AsSpan(start));
+            if (remainingBytes <= maxBytes)
+            {
+                var lastChunk = input[start..].Trim();
+                if (!string.IsNullOrWhiteSpace(lastChunk))
+                {
+                    chunks.Add(lastChunk);
+                }
+
+                break;
+            }
+
             var maxEnd = FindMaxEndIndex(input, start, maxBytes);
             if (maxEnd <= start)
             {
@@ -87,7 +103,7 @@ public static class SummaryInputLimiter
                     "Max bytes is too small to fit the next character.");
             }
 
-            var end = FindPreferredBreakIndex(input, start, maxEnd);
+            var end = FindPreferredBreakIndex(input, start, maxEnd, maxBytes, remainingBytes);
             if (end <= start)
             {
                 end = maxEnd;
@@ -132,60 +148,106 @@ public static class SummaryInputLimiter
         return low;
     }
 
-    private static int FindPreferredBreakIndex(string input, int start, int maxEnd)
-    {
-        var spanLength = maxEnd - start;
-        var minimumBreakIndex = start + Math.Max(
-            1,
-            spanLength * PreferredBreakMinimumNumerator / PreferredBreakMinimumDenominator);
-
-        var doubleNewline = FindLastBreak(input, start, maxEnd, minimumBreakIndex, static (text, index) =>
-            text[index] == '\n' && index > 0 && text[index - 1] == '\n');
-        if (doubleNewline > start)
-        {
-            return doubleNewline;
-        }
-
-        var newline = FindLastBreak(input, start, maxEnd, minimumBreakIndex, static (text, index) =>
-            text[index] == '\n');
-        if (newline > start)
-        {
-            return newline;
-        }
-
-        var punctuation = FindLastBreak(input, start, maxEnd, minimumBreakIndex, static (text, index) =>
-            IsSentenceBoundary(text, index));
-        if (punctuation > start)
-        {
-            return punctuation;
-        }
-
-        var whitespace = FindLastBreak(input, start, maxEnd, minimumBreakIndex, static (text, index) =>
-            char.IsWhiteSpace(text[index]));
-        if (whitespace > start)
-        {
-            return whitespace;
-        }
-
-        return maxEnd;
-    }
-
-    private static int FindLastBreak(
+    private static int FindPreferredBreakIndex(
         string input,
         int start,
         int maxEnd,
-        int minimumBreakIndex,
-        Func<string, int, bool> predicate)
+        int maxBytes,
+        int remainingBytes)
     {
-        for (var index = maxEnd - 1; index >= minimumBreakIndex; index--)
+        var candidates = new List<(int End, int Priority, int ChunkBytes, int TotalChunkCount)>();
+
+        for (var index = start; index < maxEnd; index++)
         {
-            if (predicate(input, index))
+            if (!TryGetBreakPriority(input, index, out var priority))
             {
-                return index + 1;
+                continue;
             }
+
+            AddCandidate(candidates, input, start, index + 1, priority, maxBytes);
         }
 
-        return start;
+        AddCandidate(candidates, input, start, maxEnd, priority: 0, maxBytes);
+
+        if (candidates.Count == 0)
+        {
+            return start;
+        }
+
+        var minimumChunkCount = candidates.Min(static candidate => candidate.TotalChunkCount);
+        var targetBytes = Math.Max(1, (int)Math.Ceiling((double)remainingBytes / minimumChunkCount));
+
+        return candidates
+            .Where(candidate => candidate.TotalChunkCount == minimumChunkCount)
+            .OrderBy(candidate => Math.Abs(candidate.ChunkBytes - targetBytes))
+            .ThenByDescending(candidate => candidate.Priority)
+            .ThenByDescending(candidate => candidate.End)
+            .First()
+            .End;
+    }
+
+    private static void AddCandidate(
+        List<(int End, int Priority, int ChunkBytes, int TotalChunkCount)> candidates,
+        string input,
+        int start,
+        int end,
+        int priority,
+        int maxBytes)
+    {
+        if (end <= start)
+        {
+            return;
+        }
+
+        var chunk = input[start..end].Trim();
+        if (chunk.Length == 0)
+        {
+            return;
+        }
+
+        var nextStart = SkipLeadingWhitespace(input, end);
+        var remainingBytes = nextStart >= input.Length
+            ? 0
+            : Encoding.UTF8.GetByteCount(input.AsSpan(nextStart));
+        var totalChunkCount = 1 + (remainingBytes == 0
+            ? 0
+            : (int)Math.Ceiling((double)remainingBytes / maxBytes));
+
+        candidates.Add((end, priority, Encoding.UTF8.GetByteCount(chunk), totalChunkCount));
+    }
+
+    private static bool TryGetBreakPriority(
+        string input,
+        int index,
+        out int priority)
+    {
+        priority = 0;
+
+        if (input[index] == '\n' && index > 0 && input[index - 1] == '\n')
+        {
+            priority = 4;
+            return true;
+        }
+
+        if (input[index] == '\n')
+        {
+            priority = 3;
+            return true;
+        }
+
+        if (IsSentenceBoundary(input, index))
+        {
+            priority = 2;
+            return true;
+        }
+
+        if (char.IsWhiteSpace(input[index]))
+        {
+            priority = 1;
+            return true;
+        }
+
+        return false;
     }
 
     private static int SkipLeadingWhitespace(string input, int start)

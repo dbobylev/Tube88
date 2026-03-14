@@ -37,4 +37,33 @@ public sealed class SummaryInputLimiterTests
 
         Assert.Equal(["first line", "second line", "third line"], chunks);
     }
+
+    [Fact]
+    public void SplitUtf8_ReturnsSingleChunk_WhenInputFitsLimit()
+    {
+        var input = "first line\nsecond line\nthird line";
+
+        var chunks = SummaryInputLimiter.SplitUtf8(input, Encoding.UTF8.GetByteCount(input) + 10);
+
+        var chunk = Assert.Single(chunks);
+        Assert.Equal(input, chunk);
+    }
+
+    [Fact]
+    public void SplitUtf8_SplitsLargeInputIntoApproximatelyEqualChunks()
+    {
+        var input = string.Join(
+            ' ',
+            Enumerable.Range(1, 12).Select(static index => $"word{index:00}"));
+
+        var chunks = SummaryInputLimiter.SplitUtf8(input, 30);
+        var chunkSizes = chunks.Select(Encoding.UTF8.GetByteCount).ToArray();
+
+        Assert.Equal(3, chunks.Count);
+        Assert.Equal(
+            ["word01 word02 word03 word04", "word05 word06 word07 word08", "word09 word10 word11 word12"],
+            chunks);
+        Assert.All(chunkSizes, static size => Assert.InRange(size, 1, 30));
+        Assert.True(chunkSizes.Max() - chunkSizes.Min() <= 1);
+    }
 }
