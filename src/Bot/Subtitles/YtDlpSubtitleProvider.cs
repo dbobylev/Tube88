@@ -20,14 +20,21 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
         _traceLogger = traceLogger;
     }
 
-    public async Task<SubtitleResult> GetAutoSubtitlesAsync(string videoUrl, CancellationToken cancellationToken)
+    public async Task<SubtitleResult> GetAutoSubtitlesAsync(
+        string videoUrl,
+        string traceId,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(videoUrl))
         {
             throw new ArgumentException("Video URL is required.", nameof(videoUrl));
         }
 
-        var traceId = Guid.NewGuid().ToString("N");
+        if (string.IsNullOrWhiteSpace(traceId))
+        {
+            throw new ArgumentException("Trace ID is required.", nameof(traceId));
+        }
+
         var options = _options.Value;
         var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds <= 0 ? 120 : options.TimeoutSeconds);
         var tempDir = Path.Combine(Path.GetTempPath(), $"yt-dlp-{Guid.NewGuid():N}");

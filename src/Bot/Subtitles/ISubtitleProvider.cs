@@ -2,5 +2,8 @@ namespace Bot.Subtitles;
 
 public interface ISubtitleProvider
 {
-    Task<SubtitleResult> GetAutoSubtitlesAsync(string videoUrl, CancellationToken cancellationToken);
+    Task<SubtitleResult> GetAutoSubtitlesAsync(
+        string videoUrl,
+        string traceId,
+        CancellationToken cancellationToken);
 }

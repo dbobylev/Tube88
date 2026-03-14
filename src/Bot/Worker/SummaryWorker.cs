@@ -202,7 +202,10 @@ public class SummaryWorker : BackgroundService
             details: new { request.VideoId },
             cancellationToken: cancellationToken);
 
-        var subtitleResult = await _subtitleProvider.GetAutoSubtitlesAsync(request.VideoUrl, cancellationToken);
+        var subtitleResult = await _subtitleProvider.GetAutoSubtitlesAsync(
+            request.VideoUrl,
+            request.TraceId,
+            cancellationToken);
 
         await _traceLogger.InfoAsync(
             component: Component,
@@ -232,6 +235,7 @@ public class SummaryWorker : BackgroundService
         var summaryResult = await _aiSummaryProvider.GenerateSummaryAsync(
             subtitleResult.Text,
             subtitleResult.Language,
+            request.TraceId,
             cancellationToken);
 
         await _traceLogger.InfoAsync(

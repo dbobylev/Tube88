@@ -33,6 +33,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
     public async Task<SummaryResult> GenerateSummaryAsync(
         string subtitleText,
         string? language,
+        string traceId,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(subtitleText))
@@ -40,7 +41,11 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
             throw new ArgumentException("Subtitle text is required.", nameof(subtitleText));
         }
 
-        var traceId = Guid.NewGuid().ToString("N");
+        if (string.IsNullOrWhiteSpace(traceId))
+        {
+            throw new ArgumentException("Trace ID is required.", nameof(traceId));
+        }
+
         var options = _options.Value;
         var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds <= 0 ? 120 : options.TimeoutSeconds);
         var retryCount = Math.Max(0, options.RetryCount);
