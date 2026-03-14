@@ -99,7 +99,7 @@ public sealed class TelegramBotRunner
         }
 
         var telegramUserId = message.FromUserId ?? message.ChatId;
-        var requestId = await _repository.CreatePendingRequestAsync(
+        var registration = await _repository.CreatePendingRequestAsync(
             telegramUserId,
             message.ChatId,
             text,
@@ -111,18 +111,35 @@ public sealed class TelegramBotRunner
             component: Component,
             message: "request_created",
             traceId: traceId,
-            requestId: requestId,
+            requestId: registration.RequestId,
             details: new
             {
                 videoId,
                 telegramUserId,
-                telegramChatId = message.ChatId
+                telegramChatId = message.ChatId,
+                registration.QueuePosition,
+                registration.EstimatedWaitMinutes,
+                registration.IsModelUnavailable
             },
             cancellationToken: cancellationToken);
 
         await _notifier.SendMessageAsync(
             message.ChatId,
-            TelegramOutgoingMessage.PlainText($"Задача принята. RequestId: {requestId}"),
+            TelegramOutgoingMessage.PlainText(BuildRequestAcceptedMessage(registration)),
             cancellationToken);
+    }
+
+    private static string BuildRequestAcceptedMessage(PendingRequestRegistration registration)
+    {
+        if (registration.IsModelUnavailable)
+        {
+            return
+                $"Запрос принят, но модель сейчас недоступна. Вы №{registration.QueuePosition} в очереди. " +
+                $"Базовое ожидание: {registration.EstimatedWaitMinutes} минут, фактическое время может быть больше.";
+        }
+
+        return
+            $"Запрос принят. Вы №{registration.QueuePosition} в очереди. " +
+            $"Примерное время ожидания: {registration.EstimatedWaitMinutes} минут.";
     }
 }

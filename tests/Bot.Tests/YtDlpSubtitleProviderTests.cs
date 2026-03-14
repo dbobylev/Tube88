@@ -53,7 +53,7 @@ public sealed class YtDlpSubtitleProviderTests
 
         var provider = CreateProvider(processRunner, traceLogger);
 
-        var result = await provider.GetAutoSubtitlesAsync(videoUrl, CancellationToken.None);
+        var result = await provider.GetAutoSubtitlesAsync(videoUrl, "trace-123", CancellationToken.None);
 
         Assert.Equal("Привет" + Environment.NewLine + "мир", result.Text);
         Assert.Equal("ru", result.Language);
@@ -92,7 +92,7 @@ public sealed class YtDlpSubtitleProviderTests
         var provider = CreateProvider(processRunner, traceLogger);
 
         var ex = await Assert.ThrowsAsync<SubtitleProviderException>(() =>
-            provider.GetAutoSubtitlesAsync("https://youtu.be/abc123", CancellationToken.None));
+            provider.GetAutoSubtitlesAsync("https://youtu.be/abc123", "trace-missing", CancellationToken.None));
 
         Assert.Equal(SubtitleErrorCode.NoSubtitles, ex.Code);
         Assert.Equal("Original subtitle track was not found.", ex.Message);
@@ -108,7 +108,7 @@ public sealed class YtDlpSubtitleProviderTests
         var provider = CreateProvider(processRunner, traceLogger);
 
         var ex = await Assert.ThrowsAsync<SubtitleProviderException>(() =>
-            provider.GetAutoSubtitlesAsync("https://youtu.be/abc123", CancellationToken.None));
+            provider.GetAutoSubtitlesAsync("https://youtu.be/abc123", "trace-start-failure", CancellationToken.None));
 
         Assert.Equal(SubtitleErrorCode.ExternalToolFailed, ex.Code);
         Assert.Contains("No such file or directory", ex.Message, StringComparison.Ordinal);

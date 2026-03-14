@@ -8,7 +8,7 @@ namespace Bot.Tests;
 public sealed class TelegramBotRunnerTests
 {
     [Fact]
-    public async Task RunAsync_CreatesRequestAndSendsConfirmation_ForValidYoutubeUrl()
+    public async Task RunAsync_SendsQueueConfirmation_WhenQueueIsEmpty()
     {
         using var cts = new CancellationTokenSource();
 
@@ -16,7 +16,14 @@ public sealed class TelegramBotRunnerTests
             [new TelegramInboundMessage(1, 2001, 1001, "https://youtu.be/dQw4w9WgXcQ")],
             cts);
         var notifier = new TestNotifier();
-        var repository = new TestRepository();
+        var repository = new TestRepository
+        {
+            RegistrationToReturn = new PendingRequestRegistration(
+                Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+                1,
+                10,
+                false)
+        };
         var traceLogger = new TestTraceLogger();
         var settings = new AppSettings
         {
@@ -33,7 +40,9 @@ public sealed class TelegramBotRunnerTests
 
         Assert.Equal(1, repository.CreatePendingCalls);
         Assert.Single(notifier.Messages);
-        Assert.Contains("RequestId", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Equal(
+            "Запрос принят. Вы №1 в очереди. Примерное время ожидания: 10 минут.",
+            notifier.Messages[0].Message.Text);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
 
         var saved = repository.LastSaved!;
@@ -43,6 +52,82 @@ public sealed class TelegramBotRunnerTests
         Assert.Equal("dQw4w9WgXcQ", saved.VideoId);
         Assert.False(string.IsNullOrWhiteSpace(saved.TraceId));
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_created");
+    }
+
+    [Fact]
+    public async Task RunAsync_SendsQueueConfirmation_WhenActiveRequestsExist()
+    {
+        using var cts = new CancellationTokenSource();
+
+        var updateSource = new TestUpdateSource(
+            [new TelegramInboundMessage(1, 2001, 1001, "https://youtu.be/dQw4w9WgXcQ")],
+            cts);
+        var notifier = new TestNotifier();
+        var repository = new TestRepository
+        {
+            RegistrationToReturn = new PendingRequestRegistration(
+                Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+                3,
+                30,
+                false)
+        };
+        var traceLogger = new TestTraceLogger();
+        var settings = new AppSettings
+        {
+            TelegramBotToken = "token",
+            PostgresConnectionString = "Host=localhost;Database=test",
+            PollTimeoutSeconds = 1,
+            PollErrorDelaySeconds = 1,
+            HttpTimeoutSeconds = 5
+        };
+
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings);
+
+        await runner.RunAsync(cts.Token);
+
+        Assert.Single(notifier.Messages);
+        Assert.Equal(
+            "Запрос принят. Вы №3 в очереди. Примерное время ожидания: 30 минут.",
+            notifier.Messages[0].Message.Text);
+        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
+    }
+
+    [Fact]
+    public async Task RunAsync_SendsDelayedConfirmation_WhenModelIsUnavailable()
+    {
+        using var cts = new CancellationTokenSource();
+
+        var updateSource = new TestUpdateSource(
+            [new TelegramInboundMessage(1, 2001, 1001, "https://youtu.be/dQw4w9WgXcQ")],
+            cts);
+        var notifier = new TestNotifier();
+        var repository = new TestRepository
+        {
+            RegistrationToReturn = new PendingRequestRegistration(
+                Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc"),
+                4,
+                40,
+                true)
+        };
+        var traceLogger = new TestTraceLogger();
+        var settings = new AppSettings
+        {
+            TelegramBotToken = "token",
+            PostgresConnectionString = "Host=localhost;Database=test",
+            PollTimeoutSeconds = 1,
+            PollErrorDelaySeconds = 1,
+            HttpTimeoutSeconds = 5
+        };
+
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings);
+
+        await runner.RunAsync(cts.Token);
+
+        Assert.Single(notifier.Messages);
+        Assert.Equal(
+            "Запрос принят, но модель сейчас недоступна. Вы №4 в очереди. Базовое ожидание: 40 минут, фактическое время может быть больше.",
+            notifier.Messages[0].Message.Text);
+        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
     }
 
     [Fact]
@@ -116,12 +201,14 @@ public sealed class TelegramBotRunnerTests
     {
         public int CreatePendingCalls { get; private set; }
         public SavedRequest? LastSaved { get; private set; }
+        public PendingRequestRegistration RegistrationToReturn { get; set; } =
+            new(Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), 1, 10, false);
 
-        public Task<Guid> CreatePendingRequestAsync(long telegramUserId, long telegramChatId, string videoUrl, string videoId, string traceId, CancellationToken cancellationToken)
+        public Task<PendingRequestRegistration> CreatePendingRequestAsync(long telegramUserId, long telegramChatId, string videoUrl, string videoId, string traceId, CancellationToken cancellationToken)
         {
             CreatePendingCalls++;
             LastSaved = new SavedRequest(telegramUserId, telegramChatId, videoUrl, videoId, traceId);
-            return Task.FromResult(Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+            return Task.FromResult(RegistrationToReturn);
         }
 
         public Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken)

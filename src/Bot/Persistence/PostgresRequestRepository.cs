@@ -8,6 +8,7 @@ namespace Bot.Persistence;
 
 public sealed class PostgresRequestRepository : IRequestRepository
 {
+    private const int EstimatedWaitPerRequestMinutes = 10;
     private const string PendingStatus = "Pending";
     private const string ProcessingStatus = "Processing";
     private const string WaitingModelStatus = "WaitingModel";
@@ -28,7 +29,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
         _clock = clock;
     }
 
-    public async Task<Guid> CreatePendingRequestAsync(
+    public async Task<PendingRequestRegistration> CreatePendingRequestAsync(
         long telegramUserId,
         long telegramChatId,
         string videoUrl,
@@ -41,6 +42,17 @@ public sealed class PostgresRequestRepository : IRequestRepository
 
         await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+        var activeRequestCount = await dbContext.SummaryRequests.CountAsync(
+            x => x.Status == PendingStatus
+                || x.Status == ProcessingStatus
+                || x.Status == WaitingModelStatus,
+            cancellationToken);
+        var queuePosition = activeRequestCount + 1;
+        var estimatedWaitMinutes = queuePosition * EstimatedWaitPerRequestMinutes;
+        var isModelUnavailable = await dbContext.SummaryRequests.AnyAsync(
+            x => x.Status == WaitingModelStatus,
+            cancellationToken);
 
         var request = new SummaryRequestEntity
         {
@@ -62,7 +74,15 @@ public sealed class PostgresRequestRepository : IRequestRepository
         dbContext.RequestEvents.Add(BuildEventEntity(
             requestId,
             "RequestCreated",
-            SerializePayload(new { videoId, source = "telegram", telegramChatId }),
+            SerializePayload(new
+            {
+                videoId,
+                source = "telegram",
+                telegramChatId,
+                queuePosition,
+                estimatedWaitMinutes,
+                isModelUnavailable
+            }),
             traceId,
             now));
         dbContext.RequestEvents.Add(BuildEventEntity(
@@ -75,7 +95,11 @@ public sealed class PostgresRequestRepository : IRequestRepository
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        return requestId;
+        return new PendingRequestRegistration(
+            requestId,
+            queuePosition,
+            estimatedWaitMinutes,
+            isModelUnavailable);
     }
 
     public async Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken)

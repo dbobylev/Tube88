@@ -2,7 +2,7 @@ namespace Bot.Persistence;
 
 public interface IRequestRepository
 {
-    Task<Guid> CreatePendingRequestAsync(
+    Task<PendingRequestRegistration> CreatePendingRequestAsync(
         long telegramUserId,
         long telegramChatId,
         string videoUrl,

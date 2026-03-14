@@ -10,7 +10,7 @@ public sealed class SummaryPromptBuilderTests
         var prompt = SummaryPromptBuilder.Build("Subtitle text");
 
         Assert.Contains("Всегда отвечай на русском языке", prompt, StringComparison.Ordinal);
-        Assert.Contains("Вывод", prompt, StringComparison.Ordinal);
+        Assert.Contains("Транскрипт", prompt, StringComparison.Ordinal);
         Assert.Contains("Subtitle text", prompt, StringComparison.Ordinal);
     }
 

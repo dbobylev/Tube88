@@ -21,13 +21,14 @@ public sealed class PostgresRequestRepositoryTests
         var fixedNow = new DateTime(2026, 3, 9, 12, 0, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
 
-        var requestId = await repository.CreatePendingRequestAsync(
+        var registration = await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-123",
             cancellationToken: CancellationToken.None);
+        var requestId = registration.RequestId;
 
         await using var verifyContext = new AppDbContext(options);
         var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
@@ -41,6 +42,9 @@ public sealed class PostgresRequestRepositoryTests
         Assert.Equal("trace-123", request.TraceId);
         Assert.Equal("dQw4w9WgXcQ", request.VideoId);
         Assert.Equal(2001, request.TelegramChatId);
+        Assert.Equal(1, registration.QueuePosition);
+        Assert.Equal(10, registration.EstimatedWaitMinutes);
+        Assert.False(registration.IsModelUnavailable);
         Assert.Equal(2, events.Count);
         Assert.Contains(events, x => x.EventType == "RequestCreated");
         Assert.Contains(events, x => x.EventType == "WorkerQueued");
@@ -60,13 +64,13 @@ public sealed class PostgresRequestRepositoryTests
 
         var fixedNow = new DateTime(2026, 3, 10, 8, 0, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-123",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         var workItem = await repository.TryAcquireNextRequestAsync(CancellationToken.None);
 
@@ -102,13 +106,13 @@ public sealed class PostgresRequestRepositoryTests
             var factory = new TestDbContextFactory(options);
             var creator = new PostgresRequestRepository(factory, new FakeClock(fixedNow));
 
-            var requestId = await creator.CreatePendingRequestAsync(
+            var requestId = (await creator.CreatePendingRequestAsync(
                 telegramUserId: 1001,
                 telegramChatId: 2001,
                 videoUrl: "https://youtu.be/dQw4w9WgXcQ",
                 videoId: "dQw4w9WgXcQ",
                 traceId: "trace-123",
-                cancellationToken: CancellationToken.None);
+                cancellationToken: CancellationToken.None)).RequestId;
 
             var repository1 = new PostgresRequestRepository(factory, new FakeClock(fixedNow));
             var repository2 = new PostgresRequestRepository(factory, new FakeClock(fixedNow));
@@ -139,6 +143,95 @@ public sealed class PostgresRequestRepositoryTests
                 File.Delete(databasePath);
             }
         }
+    }
+
+    [Fact]
+    public async Task CreatePendingRequestAsync_ReturnsQueuePosition_ForActiveRequests()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await EnsureCreatedAsync(options);
+
+        var fixedNow = new DateTime(2026, 3, 10, 10, 0, 0, DateTimeKind.Utc);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
+
+        await repository.CreatePendingRequestAsync(
+            telegramUserId: 1001,
+            telegramChatId: 2001,
+            videoUrl: "https://youtu.be/first",
+            videoId: "first",
+            traceId: "trace-first",
+            cancellationToken: CancellationToken.None);
+        await repository.TryAcquireNextRequestAsync(CancellationToken.None);
+
+        await repository.CreatePendingRequestAsync(
+            telegramUserId: 1002,
+            telegramChatId: 2002,
+            videoUrl: "https://youtu.be/second",
+            videoId: "second",
+            traceId: "trace-second",
+            cancellationToken: CancellationToken.None);
+
+        var registration = await repository.CreatePendingRequestAsync(
+            telegramUserId: 1003,
+            telegramChatId: 2003,
+            videoUrl: "https://youtu.be/third",
+            videoId: "third",
+            traceId: "trace-third",
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal(3, registration.QueuePosition);
+        Assert.Equal(30, registration.EstimatedWaitMinutes);
+        Assert.False(registration.IsModelUnavailable);
+    }
+
+    [Fact]
+    public async Task CreatePendingRequestAsync_ReturnsModelUnavailable_WhenWaitingModelExists()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+
+        await EnsureCreatedAsync(options);
+
+        var fixedNow = new DateTime(2026, 3, 10, 11, 0, 0, DateTimeKind.Utc);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
+
+        var waitingRequestId = (await repository.CreatePendingRequestAsync(
+            telegramUserId: 1001,
+            telegramChatId: 2001,
+            videoUrl: "https://youtu.be/waiting",
+            videoId: "waiting",
+            traceId: "trace-waiting",
+            cancellationToken: CancellationToken.None)).RequestId;
+
+        await repository.MarkWaitingModelAsync(
+            waitingRequestId,
+            traceId: "trace-waiting",
+            retryCount: 1,
+            nextRetryAt: fixedNow.AddMinutes(1),
+            lastModelError: "model unavailable",
+            cancellationToken: CancellationToken.None);
+
+        var registration = await repository.CreatePendingRequestAsync(
+            telegramUserId: 1002,
+            telegramChatId: 2002,
+            videoUrl: "https://youtu.be/new",
+            videoId: "new",
+            traceId: "trace-new",
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal(2, registration.QueuePosition);
+        Assert.Equal(20, registration.EstimatedWaitMinutes);
+        Assert.True(registration.IsModelUnavailable);
     }
 
     private static async Task EnsureCreatedAsync(DbContextOptions<AppDbContext> options)

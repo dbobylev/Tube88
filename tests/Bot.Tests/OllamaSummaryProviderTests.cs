@@ -29,7 +29,7 @@ public sealed class OllamaSummaryProviderTests
                 RetryCount = 0
             });
 
-        var result = await provider.GenerateSummaryAsync("subtitle text", "en", CancellationToken.None);
+        var result = await provider.GenerateSummaryAsync("subtitle text", "en", "trace-123", CancellationToken.None);
 
         Assert.Equal("concise summary", result.SummaryText);
         Assert.Equal("llama3.1:8b", result.Model);
@@ -54,7 +54,7 @@ public sealed class OllamaSummaryProviderTests
             });
 
         var ex = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
-            provider.GenerateSummaryAsync("subtitle text", "en", CancellationToken.None));
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-timeout", CancellationToken.None));
 
         Assert.Equal(AiSummaryErrorCode.Timeout, ex.Code);
     }
@@ -78,7 +78,7 @@ public sealed class OllamaSummaryProviderTests
             });
 
         var ex = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
-            provider.GenerateSummaryAsync("subtitle text", "en", CancellationToken.None));
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-server-error", CancellationToken.None));
 
         Assert.Equal(AiSummaryErrorCode.ModelUnavailable, ex.Code);
     }
@@ -96,7 +96,7 @@ public sealed class OllamaSummaryProviderTests
             });
 
         var ex = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
-            provider.GenerateSummaryAsync("subtitle text", "en", CancellationToken.None));
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-connection", CancellationToken.None));
 
         Assert.Equal(AiSummaryErrorCode.ModelUnavailable, ex.Code);
     }
@@ -120,7 +120,7 @@ public sealed class OllamaSummaryProviderTests
             });
 
         var ex = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
-            provider.GenerateSummaryAsync("subtitle text", "en", CancellationToken.None));
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-invalid-response", CancellationToken.None));
 
         Assert.Equal(AiSummaryErrorCode.InvalidResponse, ex.Code);
     }
@@ -166,7 +166,7 @@ public sealed class OllamaSummaryProviderTests
                 RetryCount = 0
             });
 
-        var result = await provider.GenerateSummaryAsync(transcript, "en", CancellationToken.None);
+        var result = await provider.GenerateSummaryAsync(transcript, "en", "trace-chunked", CancellationToken.None);
 
         Assert.Equal("final merged summary", result.SummaryText);
         Assert.Equal(3, prompts.Count);

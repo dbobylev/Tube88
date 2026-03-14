@@ -27,13 +27,13 @@ public sealed class SummaryWorkerTests
 
         var fixedNow = new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-123",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         var traceLogger = new TestTraceLogger();
         var notifier = new TestNotifier();
@@ -103,13 +103,13 @@ public sealed class SummaryWorkerTests
 
         var fixedNow = new DateTime(2026, 3, 10, 12, 30, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-delivery",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         var traceLogger = new TestTraceLogger();
         var notifier = new TestNotifier(new InvalidOperationException("telegram unavailable"));
@@ -207,13 +207,13 @@ public sealed class SummaryWorkerTests
 
         var fixedNow = new DateTime(2026, 3, 10, 12, 45, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-formatter",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         var traceLogger = new TestTraceLogger();
         var notifier = new TestNotifier();
@@ -270,13 +270,13 @@ public sealed class SummaryWorkerTests
 
         var fixedNow = new DateTime(2026, 3, 10, 13, 0, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-456",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         var notifier = new TestNotifier();
         using var worker = new SummaryWorker(
@@ -330,13 +330,13 @@ public sealed class SummaryWorkerTests
 
         var fixedNow = new DateTime(2026, 3, 10, 13, 30, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-waiting-model",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         var traceLogger = new TestTraceLogger();
         var notifier = new TestNotifier();
@@ -386,13 +386,13 @@ public sealed class SummaryWorkerTests
 
         var fixedNow = new DateTime(2026, 3, 10, 13, 45, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-model-timeout",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         await repository.MarkWaitingModelAsync(
             requestId,
@@ -455,13 +455,13 @@ public sealed class SummaryWorkerTests
 
         var fixedNow = new DateTime(2026, 3, 10, 14, 0, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-789",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         var traceLogger = new TestTraceLogger();
         var notifier = new TestNotifier();
@@ -521,13 +521,13 @@ public sealed class SummaryWorkerTests
 
         var fixedNow = new DateTime(2026, 3, 10, 14, 15, 0, DateTimeKind.Utc);
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), new FakeClock(fixedNow));
-        var requestId = await repository.CreatePendingRequestAsync(
+        var requestId = (await repository.CreatePendingRequestAsync(
             telegramUserId: 1001,
             telegramChatId: 2001,
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-failure-notify",
-            cancellationToken: CancellationToken.None);
+            cancellationToken: CancellationToken.None)).RequestId;
 
         var traceLogger = new TestTraceLogger();
         using var worker = new SummaryWorker(
@@ -649,7 +649,7 @@ public sealed class SummaryWorkerTests
             _exception = exception;
         }
 
-        public Task<SubtitleResult> GetAutoSubtitlesAsync(string videoUrl, CancellationToken cancellationToken)
+        public Task<SubtitleResult> GetAutoSubtitlesAsync(string videoUrl, string traceId, CancellationToken cancellationToken)
         {
             CallCount++;
             if (_exception is not null)
@@ -677,7 +677,7 @@ public sealed class SummaryWorkerTests
             _exception = exception;
         }
 
-        public Task<SummaryResult> GenerateSummaryAsync(string subtitleText, string? language, CancellationToken cancellationToken)
+        public Task<SummaryResult> GenerateSummaryAsync(string subtitleText, string? language, string traceId, CancellationToken cancellationToken)
         {
             CallCount++;
             if (_exception is not null)
