@@ -131,15 +131,20 @@ public sealed class TelegramBotRunner
 
     private static string BuildRequestAcceptedMessage(PendingRequestRegistration registration)
     {
+        var queueDescription = registration.QueuePosition == 1
+            ? "первый"
+            : $"#{registration.QueuePosition}";
+
         if (registration.IsModelUnavailable)
         {
             return
-                $"Запрос принят, но модель сейчас недоступна. Вы №{registration.QueuePosition} в очереди. " +
+                $"Запрос принят. RequestId: {registration.RequestId}. " +
+                $"Модель сейчас недоступна. Вы {queueDescription} в очереди. " +
                 $"Базовое ожидание: {registration.EstimatedWaitMinutes} минут, фактическое время может быть больше.";
         }
 
         return
-            $"Запрос принят. Вы №{registration.QueuePosition} в очереди. " +
+            $"Запрос принят. RequestId: {registration.RequestId}. Вы {queueDescription} в очереди. " +
             $"Примерное время ожидания: {registration.EstimatedWaitMinutes} минут.";
     }
 }

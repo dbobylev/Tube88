@@ -41,7 +41,7 @@ public sealed class TelegramBotRunnerTests
         Assert.Equal(1, repository.CreatePendingCalls);
         Assert.Single(notifier.Messages);
         Assert.Equal(
-            "Запрос принят. Вы №1 в очереди. Примерное время ожидания: 10 минут.",
+            "Запрос принят. RequestId: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa. Вы первый в очереди. Примерное время ожидания: 10 минут.",
             notifier.Messages[0].Message.Text);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
 
@@ -87,7 +87,7 @@ public sealed class TelegramBotRunnerTests
 
         Assert.Single(notifier.Messages);
         Assert.Equal(
-            "Запрос принят. Вы №3 в очереди. Примерное время ожидания: 30 минут.",
+            "Запрос принят. RequestId: bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb. Вы #3 в очереди. Примерное время ожидания: 30 минут.",
             notifier.Messages[0].Message.Text);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
     }
@@ -125,7 +125,7 @@ public sealed class TelegramBotRunnerTests
 
         Assert.Single(notifier.Messages);
         Assert.Equal(
-            "Запрос принят, но модель сейчас недоступна. Вы №4 в очереди. Базовое ожидание: 40 минут, фактическое время может быть больше.",
+            "Запрос принят. RequestId: cccccccc-cccc-cccc-cccc-cccccccccccc. Модель сейчас недоступна. Вы #4 в очереди. Базовое ожидание: 40 минут, фактическое время может быть больше.",
             notifier.Messages[0].Message.Text);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
     }
