@@ -55,8 +55,27 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Allow repository ownership
+        run: git config --global --add safe.directory "$DEPLOY_APP_DIR"
+
+      - name: Update working tree on server
+        env:
+          GIT_TERMINAL_PROMPT: 0
+          DEPLOY_GITEA_USER: ${{ secrets.DEPLOY_GITEA_USER }}
+          DEPLOY_GITEA_TOKEN: ${{ secrets.DEPLOY_GITEA_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+
+          if [ -z "${DEPLOY_GITEA_USER:-}" ] || [ -z "${DEPLOY_GITEA_TOKEN:-}" ]; then
+            echo "Missing DEPLOY_GITEA_USER or DEPLOY_GITEA_TOKEN secret"
+            exit 1
+          fi
+
+          AUTH_HEADER="$(printf '%s:%s' "$DEPLOY_GITEA_USER" "$DEPLOY_GITEA_TOKEN" | base64 | tr -d '\n')"
+
+          git -c http.extraHeader="Authorization: Basic $AUTH_HEADER" fetch --prune origin
+          git reset --hard "origin/$DEPLOY_BRANCH"
 
       - name: Check docker for build validation
         run: |
@@ -69,6 +88,7 @@ jobs:
       - name: Build bot Docker image
         run: |
           set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
           docker build -f src/Bot/Dockerfile -t tube88-bot:ci-check .
 
   deploy:
