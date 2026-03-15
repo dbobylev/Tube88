@@ -32,6 +32,9 @@ jobs:
     runs-on: deploy-host
 
     steps:
+      - name: Allow repository ownership
+        run: git config --global --add safe.directory /opt/apps/Tube88
+
       - name: Update working tree on server
         run: |
           cd /opt/apps/Tube88
