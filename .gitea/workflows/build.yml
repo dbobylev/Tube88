@@ -6,7 +6,7 @@ on:
 
 jobs:
   test:
-    runs-on: dotnet8
+    runs-on: dotnet9
 
     steps:
       - name: Checkout
