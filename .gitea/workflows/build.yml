@@ -36,9 +36,22 @@ jobs:
         run: git config --global --add safe.directory /opt/apps/Tube88
 
       - name: Update working tree on server
+        env:
+          GIT_TERMINAL_PROMPT: 0
+          DEPLOY_GITEA_USER: ${{ secrets.DEPLOY_GITEA_USER }}
+          DEPLOY_GITEA_TOKEN: ${{ secrets.DEPLOY_GITEA_TOKEN }}
         run: |
+          set -euo pipefail
           cd /opt/apps/Tube88
-          git fetch origin
+
+          if [ -z "${DEPLOY_GITEA_USER:-}" ] || [ -z "${DEPLOY_GITEA_TOKEN:-}" ]; then
+            echo "Missing DEPLOY_GITEA_USER or DEPLOY_GITEA_TOKEN secret"
+            exit 1
+          fi
+
+          AUTH_HEADER="$(printf '%s:%s' "$DEPLOY_GITEA_USER" "$DEPLOY_GITEA_TOKEN" | base64 | tr -d '\n')"
+
+          git -c http.extraHeader="Authorization: Basic $AUTH_HEADER" fetch --prune origin
           git reset --hard origin/giteatest
 
       - name: Deploy with docker compose
