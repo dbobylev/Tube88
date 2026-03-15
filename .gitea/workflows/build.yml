@@ -1,16 +1,22 @@
-name: Build and Test
+name: CI-CD
 
 on:
   push:
     branches: [ giteatest ]
 
 jobs:
-  build-test:
+  test:
     runs-on: dotnet8
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Show versions
+        run: |
+          node --version
+          git --version
+          dotnet --info
 
       - name: Restore
         run: dotnet restore
@@ -20,3 +26,24 @@ jobs:
 
       - name: Test
         run: dotnet test --no-build --configuration Release
+
+  deploy:
+    needs: test
+    runs-on: deploy-host
+
+    steps:
+      - name: Update working tree on server
+        run: |
+          cd /opt/apps/Tube88
+          git fetch origin
+          git reset --hard origin/main
+
+      - name: Deploy with docker compose
+        run: |
+          cd /opt/apps/Tube88
+          docker compose up -d --build
+
+      - name: Show containers
+        run: |
+          cd /opt/apps/Tube88
+          docker compose ps
