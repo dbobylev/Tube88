@@ -1,0 +1,132 @@
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      rollback_ref:
+        description: Branch, tag or commit to deploy
+        required: true
+        default: giteatest
+
+env:
+  DEPLOY_APP_DIR: /opt/apps/Tube88
+  REQUIRED_APP_ENV_KEYS: TELEGRAM_BOT_TOKEN Ollama__BaseUrl
+
+concurrency:
+  group: tube88-rollback
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: deploy-host
+    timeout-minutes: 20
+
+    steps:
+      - name: Allow repository ownership
+        run: git config --global --add safe.directory "$DEPLOY_APP_DIR"
+
+      - name: Update working tree to rollback ref
+        env:
+          GIT_TERMINAL_PROMPT: 0
+          DEPLOY_GITEA_USER: ${{ secrets.DEPLOY_GITEA_USER }}
+          DEPLOY_GITEA_TOKEN: ${{ secrets.DEPLOY_GITEA_TOKEN }}
+          ROLLBACK_REF: ${{ inputs.rollback_ref }}
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+
+          if [ -z "${DEPLOY_GITEA_USER:-}" ] || [ -z "${DEPLOY_GITEA_TOKEN:-}" ]; then
+            echo "Missing DEPLOY_GITEA_USER or DEPLOY_GITEA_TOKEN secret"
+            exit 1
+          fi
+
+          if [ -z "${ROLLBACK_REF:-}" ]; then
+            echo "Missing rollback ref"
+            exit 1
+          fi
+
+          AUTH_HEADER="$(printf '%s:%s' "$DEPLOY_GITEA_USER" "$DEPLOY_GITEA_TOKEN" | base64 | tr -d '\n')"
+
+          git -c http.extraHeader="Authorization: Basic $AUTH_HEADER" fetch --prune --tags origin
+
+          if git show-ref --verify --quiet "refs/remotes/origin/$ROLLBACK_REF"; then
+            TARGET_REF="origin/$ROLLBACK_REF"
+          else
+            TARGET_REF="$ROLLBACK_REF"
+          fi
+
+          git reset --hard "$TARGET_REF"
+
+      - name: Validate deploy env keys
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+
+          if [ ! -f .env ]; then
+            echo "Missing deploy env file: $DEPLOY_APP_DIR/.env"
+            exit 1
+          fi
+
+          for key in $REQUIRED_APP_ENV_KEYS; do
+            if ! grep -q "^${key}=" .env; then
+              echo "Missing required key in deploy .env: $key"
+              exit 1
+            fi
+
+            value="$(grep "^${key}=" .env | tail -n1 | cut -d= -f2-)"
+            if [ -z "$value" ]; then
+              echo "Key is present but empty in deploy .env: $key"
+              exit 1
+            fi
+          done
+
+      - name: Check docker on deploy host
+        run: |
+          set -euo pipefail
+          command -v docker >/dev/null 2>&1 || {
+            echo "docker CLI is not installed in the deploy runner environment"
+            exit 1
+          }
+
+          docker compose version >/dev/null 2>&1 || {
+            echo "docker compose plugin is not available in the deploy runner environment"
+            exit 1
+          }
+
+      - name: Roll back with docker compose
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+          docker compose up -d --build
+
+      - name: Verify deployment
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+
+          expected_services="$(docker compose config --services | sort)"
+          running_services="$(docker compose ps --services --status running | sort)"
+
+          echo "Expected services:"
+          echo "$expected_services"
+          echo "Running services:"
+          echo "$running_services"
+
+          if [ "$expected_services" != "$running_services" ]; then
+            echo "Not all compose services are running after rollback"
+            docker compose ps
+            exit 1
+          fi
+
+      - name: Show containers
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+          docker compose ps
+
+      - name: Show rollback logs on failure
+        if: failure()
+        run: |
+          cd "$DEPLOY_APP_DIR"
+          docker compose ps || true
+          docker compose logs --tail=200 || true

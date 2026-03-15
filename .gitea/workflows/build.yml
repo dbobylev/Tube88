@@ -3,14 +3,36 @@ name: CI-CD
 on:
   push:
     branches: [ giteatest ]
+  workflow_dispatch:
+
+env:
+  DEPLOY_APP_DIR: /opt/apps/Tube88
+  DEPLOY_BRANCH: giteatest
+  REQUIRED_APP_ENV_KEYS: TELEGRAM_BOT_TOKEN Ollama__BaseUrl
+
+concurrency:
+  group: tube88-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: dotnet9
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate env example keys
+        run: |
+          set -euo pipefail
+
+          for key in $REQUIRED_APP_ENV_KEYS; do
+            if ! grep -q "^${key}=" .env.example; then
+              echo "Missing required key in .env.example: $key"
+              exit 1
+            fi
+          done
 
       - name: Show versions
         run: |
@@ -27,13 +49,36 @@ jobs:
       - name: Test
         run: dotnet test --no-build --configuration Release
 
-  deploy:
+  docker_build_check:
     needs: test
     runs-on: deploy-host
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check docker for build validation
+        run: |
+          set -euo pipefail
+          command -v docker >/dev/null 2>&1 || {
+            echo "docker CLI is not installed in the deploy runner environment"
+            exit 1
+          }
+
+      - name: Build bot Docker image
+        run: |
+          set -euo pipefail
+          docker build -f src/Bot/Dockerfile -t tube88-bot:ci-check .
+
+  deploy:
+    needs: [test, docker_build_check]
+    runs-on: deploy-host
+    timeout-minutes: 20
 
     steps:
       - name: Allow repository ownership
-        run: git config --global --add safe.directory /opt/apps/Tube88
+        run: git config --global --add safe.directory "$DEPLOY_APP_DIR"
 
       - name: Update working tree on server
         env:
@@ -42,7 +87,7 @@ jobs:
           DEPLOY_GITEA_TOKEN: ${{ secrets.DEPLOY_GITEA_TOKEN }}
         run: |
           set -euo pipefail
-          cd /opt/apps/Tube88
+          cd "$DEPLOY_APP_DIR"
 
           if [ -z "${DEPLOY_GITEA_USER:-}" ] || [ -z "${DEPLOY_GITEA_TOKEN:-}" ]; then
             echo "Missing DEPLOY_GITEA_USER or DEPLOY_GITEA_TOKEN secret"
@@ -52,10 +97,34 @@ jobs:
           AUTH_HEADER="$(printf '%s:%s' "$DEPLOY_GITEA_USER" "$DEPLOY_GITEA_TOKEN" | base64 | tr -d '\n')"
 
           git -c http.extraHeader="Authorization: Basic $AUTH_HEADER" fetch --prune origin
-          git reset --hard origin/giteatest
+          git reset --hard "origin/$DEPLOY_BRANCH"
+
+      - name: Validate deploy env keys
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+
+          if [ ! -f .env ]; then
+            echo "Missing deploy env file: $DEPLOY_APP_DIR/.env"
+            exit 1
+          fi
+
+          for key in $REQUIRED_APP_ENV_KEYS; do
+            if ! grep -q "^${key}=" .env; then
+              echo "Missing required key in deploy .env: $key"
+              exit 1
+            fi
+
+            value="$(grep "^${key}=" .env | tail -n1 | cut -d= -f2-)"
+            if [ -z "$value" ]; then
+              echo "Key is present but empty in deploy .env: $key"
+              exit 1
+            fi
+          done
 
       - name: Check docker on deploy host
         run: |
+          set -euo pipefail
           command -v docker >/dev/null 2>&1 || {
             echo "docker CLI is not installed in the deploy runner environment"
             exit 1
@@ -68,10 +137,45 @@ jobs:
 
       - name: Deploy with docker compose
         run: |
-          cd /opt/apps/Tube88
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
           docker compose up -d --build
+
+      - name: Verify deployment
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+
+          expected_services="$(docker compose config --services | sort)"
+          running_services="$(docker compose ps --services --status running | sort)"
+
+          echo "Expected services:"
+          echo "$expected_services"
+          echo "Running services:"
+          echo "$running_services"
+
+          if [ "$expected_services" != "$running_services" ]; then
+            echo "Not all compose services are running after deployment"
+            docker compose ps
+
+            exited_services="$(docker compose ps --services --status exited || true)"
+            if [ -n "$exited_services" ]; then
+              echo "Exited services:"
+              echo "$exited_services"
+            fi
+
+            exit 1
+          fi
 
       - name: Show containers
         run: |
-          cd /opt/apps/Tube88
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
           docker compose ps
+
+      - name: Show deploy logs on failure
+        if: failure()
+        run: |
+          cd "$DEPLOY_APP_DIR"
+          docker compose ps || true
+          docker compose logs --tail=200 || true
