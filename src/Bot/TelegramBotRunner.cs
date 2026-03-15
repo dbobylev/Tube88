@@ -1,0 +1,150 @@
+using Bot.Logging;
+using Bot.Persistence;
+using Bot.Telegram;
+
+namespace Bot;
+
+public sealed class TelegramBotRunner
+{
+    private const string Component = "bot.telegram_runner";
+
+    private readonly ITelegramUpdateSource _updateSource;
+    private readonly ITelegramNotifier _notifier;
+    private readonly IRequestRepository _repository;
+    private readonly ITraceLogger _traceLogger;
+    private readonly AppSettings _settings;
+
+    public TelegramBotRunner(
+        ITelegramUpdateSource updateSource,
+        ITelegramNotifier notifier,
+        IRequestRepository repository,
+        ITraceLogger traceLogger,
+        AppSettings settings)
+    {
+        _updateSource = updateSource;
+        _notifier = notifier;
+        _repository = repository;
+        _traceLogger = traceLogger;
+        _settings = settings;
+    }
+
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        long? offset = null;
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                var updates = await _updateSource.GetMessagesAsync(offset, _settings.PollTimeoutSeconds, cancellationToken);
+
+                foreach (var update in updates.OrderBy(u => u.UpdateId))
+                {
+                    offset = update.UpdateId + 1;
+                    await HandleMessageAsync(update, cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                await _traceLogger.ErrorAsync(
+                    component: Component,
+                    message: "polling_error",
+                    exception: ex,
+                    details: new { offset },
+                    cancellationToken: cancellationToken);
+                await Task.Delay(TimeSpan.FromSeconds(_settings.PollErrorDelaySeconds), cancellationToken);
+            }
+        }
+    }
+
+    private async Task HandleMessageAsync(TelegramInboundMessage message, CancellationToken cancellationToken)
+    {
+        var traceId = Guid.NewGuid().ToString("N");
+        var text = message.Text?.Trim();
+
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "message_received",
+            traceId: traceId,
+            details: new
+            {
+                telegramUserId = message.FromUserId,
+                chatId = message.ChatId,
+                text
+            },
+            cancellationToken: cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(text) || !YoutubeUrlParser.TryExtractVideoId(text, out var videoId))
+        {
+            await _notifier.SendMessageAsync(
+                message.ChatId,
+                TelegramOutgoingMessage.PlainText("Пожалуйста, пришлите корректную ссылку на YouTube-видео."),
+                cancellationToken);
+
+            await _traceLogger.InfoAsync(
+                component: Component,
+                message: "invalid_youtube_url",
+                traceId: traceId,
+                details: new
+                {
+                    telegramUserId = message.FromUserId,
+                    rawText = text
+                },
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var telegramUserId = message.FromUserId ?? message.ChatId;
+        var registration = await _repository.CreatePendingRequestAsync(
+            telegramUserId,
+            message.ChatId,
+            text,
+            videoId,
+            traceId,
+            cancellationToken);
+
+        await _traceLogger.InfoAsync(
+            component: Component,
+            message: "request_created",
+            traceId: traceId,
+            requestId: registration.RequestId,
+            details: new
+            {
+                videoId,
+                telegramUserId,
+                telegramChatId = message.ChatId,
+                registration.QueuePosition,
+                registration.EstimatedWaitMinutes,
+                registration.IsModelUnavailable
+            },
+            cancellationToken: cancellationToken);
+
+        await _notifier.SendMessageAsync(
+            message.ChatId,
+            TelegramOutgoingMessage.PlainText(BuildRequestAcceptedMessage(registration)),
+            cancellationToken);
+    }
+
+    private static string BuildRequestAcceptedMessage(PendingRequestRegistration registration)
+    {
+        var queueDescription = registration.QueuePosition == 1
+            ? "первый"
+            : $"#{registration.QueuePosition}";
+
+        if (registration.IsModelUnavailable)
+        {
+            return
+                $"Запрос принят. RequestId: {registration.RequestId}. " +
+                $"Модель сейчас недоступна. Вы {queueDescription} в очереди. " +
+                $"Базовое ожидание: {registration.EstimatedWaitMinutes} минут, фактическое время может быть больше.";
+        }
+
+        return
+            $"Запрос принят. RequestId: {registration.RequestId}. Вы {queueDescription} в очереди. " +
+            $"Примерное время ожидания: {registration.EstimatedWaitMinutes} минут.";
+    }
+}

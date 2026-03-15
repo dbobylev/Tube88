@@ -1,0 +1,244 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Bot.Logging;
+using Bot.Summary;
+using Microsoft.Extensions.Options;
+
+namespace Bot.Tests;
+
+public sealed class OllamaSummaryProviderTests
+{
+    [Fact]
+    public async Task GenerateSummaryAsync_ReturnsSummary_ForSuccessfulResponse()
+    {
+        var provider = CreateProvider(
+            handler: new DelegateHttpMessageHandler((_, _) =>
+            {
+                var responseJson = """{"response":" concise summary "}""";
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(responseJson, Encoding.UTF8, "application/json")
+                };
+                return Task.FromResult(response);
+            }),
+            options: new OllamaOptions
+            {
+                BaseUrl = "http://192.168.1.50:11434",
+                Model = "llama3.1:8b",
+                RetryCount = 0
+            });
+
+        var result = await provider.GenerateSummaryAsync("subtitle text", "en", "trace-123", CancellationToken.None);
+
+        Assert.Equal("concise summary", result.SummaryText);
+        Assert.Equal("llama3.1:8b", result.Model);
+        Assert.Equal("ollama", result.Provider);
+        Assert.Equal(SummaryPromptBuilder.PromptVersion, result.PromptVersion);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_ThrowsTimeout_WhenRequestTimesOut()
+    {
+        var provider = CreateProvider(
+            handler: new DelegateHttpMessageHandler(async (_, token) =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), token);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }),
+            options: new OllamaOptions
+            {
+                BaseUrl = "http://192.168.1.50:11434",
+                TimeoutSeconds = 1,
+                RetryCount = 0
+            });
+
+        var ex = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-timeout", CancellationToken.None));
+
+        Assert.Equal(AiSummaryErrorCode.Timeout, ex.Code);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_ThrowsModelUnavailable_WhenServerReturns500()
+    {
+        var provider = CreateProvider(
+            handler: new DelegateHttpMessageHandler((_, _) =>
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.InternalServerError)
+                {
+                    Content = new StringContent("internal error")
+                };
+                return Task.FromResult(response);
+            }),
+            options: new OllamaOptions
+            {
+                BaseUrl = "http://192.168.1.50:11434",
+                RetryCount = 0
+            });
+
+        var ex = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-server-error", CancellationToken.None));
+
+        Assert.Equal(AiSummaryErrorCode.ModelUnavailable, ex.Code);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_ThrowsModelUnavailable_WhenConnectionFails()
+    {
+        var provider = CreateProvider(
+            handler: new DelegateHttpMessageHandler((_, _) =>
+                throw new HttpRequestException("Connection refused")),
+            options: new OllamaOptions
+            {
+                BaseUrl = "http://192.168.1.50:11434",
+                RetryCount = 0
+            });
+
+        var ex = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-connection", CancellationToken.None));
+
+        Assert.Equal(AiSummaryErrorCode.ModelUnavailable, ex.Code);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_ThrowsInvalidResponse_WhenResponseJsonIsInvalid()
+    {
+        var provider = CreateProvider(
+            handler: new DelegateHttpMessageHandler((_, _) =>
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("not-json")
+                };
+                return Task.FromResult(response);
+            }),
+            options: new OllamaOptions
+            {
+                BaseUrl = "http://192.168.1.50:11434",
+                RetryCount = 0
+            });
+
+        var ex = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-invalid-response", CancellationToken.None));
+
+        Assert.Equal(AiSummaryErrorCode.InvalidResponse, ex.Code);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_SplitsLongTranscript_AndMergesPartialSummaries()
+    {
+        var prompts = new List<string>();
+        var responseIndex = 0;
+        var firstChunk = new string('A', 80);
+        var secondChunk = new string('B', 80);
+        var transcript = $"{firstChunk}\n{secondChunk}";
+
+        var provider = CreateProvider(
+            handler: new DelegateHttpMessageHandler(async (request, _) =>
+            {
+                var payload = await request.Content!.ReadAsStringAsync();
+                using var document = JsonDocument.Parse(payload);
+                var prompt = document.RootElement.GetProperty("prompt").GetString();
+                prompts.Add(prompt!);
+
+                responseIndex++;
+                var responseText = responseIndex switch
+                {
+                    1 => "s1",
+                    2 => "s2",
+                    3 => "final merged summary",
+                    _ => throw new InvalidOperationException($"Unexpected request #{responseIndex}.")
+                };
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""{"response":"{{responseText}}"}""",
+                        Encoding.UTF8,
+                        "application/json")
+                };
+            }),
+            options: new OllamaOptions
+            {
+                BaseUrl = "http://192.168.1.50:11434",
+                MaxInputBytes = Encoding.UTF8.GetByteCount(firstChunk),
+                RetryCount = 0
+            });
+
+        var result = await provider.GenerateSummaryAsync(transcript, "en", "trace-chunked", CancellationToken.None);
+
+        Assert.Equal("final merged summary", result.SummaryText);
+        Assert.Equal(3, prompts.Count);
+        Assert.Contains(firstChunk, prompts[0], StringComparison.Ordinal);
+        Assert.Contains(secondChunk, prompts[1], StringComparison.Ordinal);
+        Assert.Contains("s1", prompts[2], StringComparison.Ordinal);
+        Assert.Contains("s2", prompts[2], StringComparison.Ordinal);
+    }
+
+    private static OllamaSummaryProvider CreateProvider(HttpMessageHandler handler, OllamaOptions options)
+    {
+        var client = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        var factory = new TestHttpClientFactory(client);
+        return new OllamaSummaryProvider(factory, Options.Create(options), new TestTraceLogger());
+    }
+
+    private sealed class DelegateHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;
+
+        public DelegateHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
+        {
+            _handler = handler;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            return _handler(request, cancellationToken);
+        }
+    }
+
+    private sealed class TestHttpClientFactory : IHttpClientFactory
+    {
+        private readonly HttpClient _client;
+
+        public TestHttpClientFactory(HttpClient client)
+        {
+            _client = client;
+        }
+
+        public HttpClient CreateClient(string name)
+        {
+            return _client;
+        }
+    }
+
+    private sealed class TestTraceLogger : ITraceLogger
+    {
+        public Task InfoAsync(
+            string component,
+            string message,
+            string? traceId = null,
+            Guid? requestId = null,
+            object? details = null,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.CompletedTask;
+        }
+
+        public Task ErrorAsync(
+            string component,
+            string message,
+            Exception exception,
+            string? traceId = null,
+            Guid? requestId = null,
+            object? details = null,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.CompletedTask;
+        }
+    }
+}
