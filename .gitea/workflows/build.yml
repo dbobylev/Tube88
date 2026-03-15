@@ -39,7 +39,7 @@ jobs:
         run: |
           cd /opt/apps/Tube88
           git fetch origin
-          git reset --hard origin/main
+          git reset --hard origin/giteatest
 
       - name: Deploy with docker compose
         run: |
