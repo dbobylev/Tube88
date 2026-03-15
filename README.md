@@ -42,6 +42,7 @@
 - [Implementation Plan](docs/plan.md)
 - [AI Handoff](docs/ai-handoff.md)
 - [State Machine](docs/state-machine.md)
+- [Infra](infra/README.md)
 
 ## Implemented MVP Flow
 Реализованы intake, worker pipeline и финальная доставка результата:
@@ -131,6 +132,13 @@ dotnet ef database update --project src/Bot/Bot.csproj
 dotnet build YoutubeSummary.sln
 dotnet test YoutubeSummary.sln
 ```
+
+## CI Infrastructure
+Инфраструктурные файлы для Gitea runner и job-образов лежат в `infra/`.
+
+Основные сценарии:
+1. Образ для test/build job с label `dotnet9`: `infra/job-images/dotnet9/Dockerfile`
+2. Образ и compose для контейнера `gitea/act_runner`: `infra/gitea-runner/`
 
 ## Проверка OLLAMA подключения
 1. Убедись, что `Ollama__BaseUrl` указывает на доступный LAN-хост с OLLAMA.

@@ -54,6 +54,18 @@ jobs:
           git -c http.extraHeader="Authorization: Basic $AUTH_HEADER" fetch --prune origin
           git reset --hard origin/giteatest
 
+      - name: Check docker on deploy host
+        run: |
+          command -v docker >/dev/null 2>&1 || {
+            echo "docker CLI is not installed in the deploy runner environment"
+            exit 1
+          }
+
+          docker compose version >/dev/null 2>&1 || {
+            echo "docker compose plugin is not available in the deploy runner environment"
+            exit 1
+          }
+
       - name: Deploy with docker compose
         run: |
           cd /opt/apps/Tube88
