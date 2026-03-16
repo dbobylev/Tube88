@@ -43,3 +43,4 @@ Thumbs.db
 
 # Docker overrides
 docker-compose.override.yml
+infra/gitea-runner/data/
