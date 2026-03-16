@@ -2,12 +2,12 @@ name: CI-CD
 
 on:
   push:
-    branches: [ giteatest ]
+    branches: [ develop, master ]
   workflow_dispatch:
 
 env:
   DEPLOY_APP_DIR: /opt/apps/Tube88
-  DEPLOY_BRANCH: giteatest
+  DEPLOY_BRANCH: ${{ github.ref_name }}
   REQUIRED_APP_ENV_KEYS: TELEGRAM_BOT_TOKEN Ollama__BaseUrl
 
 concurrency:
