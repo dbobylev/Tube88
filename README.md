@@ -196,6 +196,9 @@ docker compose --env-file .env --env-file .env.vpn -f docker-compose.yml -f dock
 Основные сценарии:
 1. Образ для test/build job с label `dotnet9`: `infra/job-images/dotnet9/Dockerfile`
 2. Образ и compose для контейнера `gitea/act_runner`: `infra/gitea-runner/`
+3. Docker assets для optional OpenVPN sidecar, используемого compose override: `infra/openvpn/`
+
+Если на deploy-host присутствует `.env.vpn` и в нём выставлен `ENABLE_OPENVPN=1`, Gitea workflow использует `docker-compose.vpn.yml` при build/deploy и ожидает OpenVPN secrets в `secrets/openvpn/`.
 
 ## Проверка OLLAMA подключения
 1. Убедись, что `Ollama__BaseUrl` указывает на доступный LAN-хост с OLLAMA.
