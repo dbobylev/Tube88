@@ -9,6 +9,9 @@ env:
   DEPLOY_APP_DIR: /opt/apps/Tube88
   DEPLOY_BRANCH: ${{ github.ref_name }}
   REQUIRED_APP_ENV_KEYS: TELEGRAM_BOT_TOKEN Ollama__BaseUrl
+  BASE_COMPOSE_FILE: docker-compose.yml
+  VPN_COMPOSE_FILE: docker-compose.vpn.yml
+  VPN_ENV_FILE: .env.vpn
 
 concurrency:
   group: tube88-${{ github.workflow }}-${{ github.ref }}
@@ -85,11 +88,70 @@ jobs:
             exit 1
           }
 
-      - name: Build bot Docker image
+          docker compose version >/dev/null 2>&1 || {
+            echo "docker compose plugin is not available in the deploy runner environment"
+            exit 1
+          }
+
+      - name: Resolve compose arguments
+        id: compose
         run: |
           set -euo pipefail
           cd "$DEPLOY_APP_DIR"
-          docker build -f src/Bot/Dockerfile -t tube88-bot:ci-check .
+
+          if [ ! -f .env ]; then
+            echo "Missing deploy env file: $DEPLOY_APP_DIR/.env"
+            exit 1
+          fi
+
+          compose_args="--env-file .env -f $BASE_COMPOSE_FILE"
+          build_services="bot"
+          vpn_enabled=0
+
+          if [ -f "$VPN_ENV_FILE" ]; then
+            set -a
+            # shellcheck disable=SC1090
+            . "./$VPN_ENV_FILE"
+            set +a
+
+            if [ "${ENABLE_OPENVPN:-0}" = "1" ]; then
+              vpn_enabled=1
+              secrets_dir="${OPENVPN_SECRETS_DIR:-./secrets/openvpn}"
+              config_file="${OPENVPN_CONFIG_FILE:-client.ovpn}"
+
+              if [ ! -f "$VPN_COMPOSE_FILE" ]; then
+                echo "Missing VPN compose override: $DEPLOY_APP_DIR/$VPN_COMPOSE_FILE"
+                exit 1
+              fi
+
+              if [ ! -d "$secrets_dir" ]; then
+                echo "Missing OpenVPN secrets directory: $DEPLOY_APP_DIR/$secrets_dir"
+                exit 1
+              fi
+
+              if [ ! -f "$secrets_dir/$config_file" ]; then
+                echo "Missing OpenVPN config file: $DEPLOY_APP_DIR/$secrets_dir/$config_file"
+                exit 1
+              fi
+
+              compose_args="$compose_args --env-file $VPN_ENV_FILE -f $VPN_COMPOSE_FILE"
+              build_services="$build_services openvpn"
+            fi
+          fi
+
+          echo "VPN enabled: $vpn_enabled"
+          echo "Compose args: $compose_args"
+          echo "Build services: $build_services"
+
+          echo "args=$compose_args" >> "$GITHUB_OUTPUT"
+          echo "build_services=$build_services" >> "$GITHUB_OUTPUT"
+          echo "vpn_enabled=$vpn_enabled" >> "$GITHUB_OUTPUT"
+
+      - name: Build Docker images through compose
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+          docker compose ${{ steps.compose.outputs.args }} build ${{ steps.compose.outputs.build_services }}
 
   deploy:
     needs: [test, docker_build_check]
@@ -155,19 +217,64 @@ jobs:
             exit 1
           }
 
+      - name: Resolve compose arguments
+        id: compose
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_APP_DIR"
+
+          compose_args="--env-file .env -f $BASE_COMPOSE_FILE"
+          vpn_enabled=0
+
+          if [ -f "$VPN_ENV_FILE" ]; then
+            set -a
+            # shellcheck disable=SC1090
+            . "./$VPN_ENV_FILE"
+            set +a
+
+            if [ "${ENABLE_OPENVPN:-0}" = "1" ]; then
+              vpn_enabled=1
+              secrets_dir="${OPENVPN_SECRETS_DIR:-./secrets/openvpn}"
+              config_file="${OPENVPN_CONFIG_FILE:-client.ovpn}"
+
+              if [ ! -f "$VPN_COMPOSE_FILE" ]; then
+                echo "Missing VPN compose override: $DEPLOY_APP_DIR/$VPN_COMPOSE_FILE"
+                exit 1
+              fi
+
+              if [ ! -d "$secrets_dir" ]; then
+                echo "Missing OpenVPN secrets directory: $DEPLOY_APP_DIR/$secrets_dir"
+                exit 1
+              fi
+
+              if [ ! -f "$secrets_dir/$config_file" ]; then
+                echo "Missing OpenVPN config file: $DEPLOY_APP_DIR/$secrets_dir/$config_file"
+                exit 1
+              fi
+
+              compose_args="$compose_args --env-file $VPN_ENV_FILE -f $VPN_COMPOSE_FILE"
+            fi
+          fi
+
+          echo "VPN enabled: $vpn_enabled"
+          echo "Compose args: $compose_args"
+
+          echo "args=$compose_args" >> "$GITHUB_OUTPUT"
+          echo "vpn_enabled=$vpn_enabled" >> "$GITHUB_OUTPUT"
+
       - name: Deploy with docker compose
         run: |
           set -euo pipefail
           cd "$DEPLOY_APP_DIR"
-          docker compose up -d --build
+          docker compose ${{ steps.compose.outputs.args }} up -d --build
 
       - name: Verify deployment
         run: |
           set -euo pipefail
           cd "$DEPLOY_APP_DIR"
 
-          expected_services="$(docker compose config --services | sort)"
-          running_services="$(docker compose ps --services --status running | sort)"
+          expected_services="$(docker compose ${{ steps.compose.outputs.args }} config --services | sort)"
+          running_services="$(docker compose ${{ steps.compose.outputs.args }} ps --services --status running | sort)"
 
           echo "Expected services:"
           echo "$expected_services"
@@ -176,9 +283,9 @@ jobs:
 
           if [ "$expected_services" != "$running_services" ]; then
             echo "Not all compose services are running after deployment"
-            docker compose ps
+            docker compose ${{ steps.compose.outputs.args }} ps
 
-            exited_services="$(docker compose ps --services --status exited || true)"
+            exited_services="$(docker compose ${{ steps.compose.outputs.args }} ps --services --status exited || true)"
             if [ -n "$exited_services" ]; then
               echo "Exited services:"
               echo "$exited_services"
@@ -191,11 +298,11 @@ jobs:
         run: |
           set -euo pipefail
           cd "$DEPLOY_APP_DIR"
-          docker compose ps
+          docker compose ${{ steps.compose.outputs.args }} ps
 
       - name: Show deploy logs on failure
         if: failure()
         run: |
           cd "$DEPLOY_APP_DIR"
-          docker compose ps || true
-          docker compose logs --tail=200 || true
+          docker compose ${{ steps.compose.outputs.args }} ps || true
+          docker compose ${{ steps.compose.outputs.args }} logs --tail=200 || true

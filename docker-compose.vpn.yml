@@ -1,0 +1,34 @@
+services:
+  openvpn:
+    build:
+      context: .
+      dockerfile: infra/openvpn/Dockerfile
+    environment:
+      OPENVPN_CONFIG_FILE: ${OPENVPN_CONFIG_FILE:-client.ovpn}
+      OPENVPN_AUTH_FILE: ${OPENVPN_AUTH_FILE:-}
+      OLLAMA_BASE_URL: ${Ollama__BaseUrl:-}
+      VPN_BYPASS_CIDRS: ${VPN_BYPASS_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      VPN_BYPASS_HOSTS: ${VPN_BYPASS_HOSTS:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - ${OPENVPN_SECRETS_DIR:-./secrets/openvpn}:/vpn:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/openvpn/healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  bot:
+    network_mode: "service:openvpn"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      openvpn:
+        condition: service_healthy

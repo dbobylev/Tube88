@@ -156,6 +156,40 @@ dotnet build YoutubeSummary.sln
 dotnet test YoutubeSummary.sln
 ```
 
+## Docker Compose (OpenVPN)
+Use the optional VPN override only when Telegram traffic must go through OpenVPN:
+
+```bash
+cp .env.vpn.example .env.vpn
+docker compose --env-file .env --env-file .env.vpn -f docker-compose.yml -f docker-compose.vpn.yml up -d --build
+```
+
+Expected local secrets layout:
+
+```text
+secrets/openvpn/
+  client.ovpn
+  auth.txt      # optional
+  ca.crt        # optional
+  client.crt    # optional
+  client.key    # optional
+```
+
+Notes:
+- The VPN sidecar forces full-tunnel routing for the bot runtime.
+- RFC1918 networks remain bypassed by default so Docker bridge traffic and LAN resources keep working.
+- `Ollama__BaseUrl` is mirrored into the OpenVPN sidecar as `OLLAMA_BASE_URL`; if it points to a LAN/private host, a bypass route is added automatically.
+- Use comma-separated `VPN_BYPASS_CIDRS` and `VPN_BYPASS_HOSTS` values for extra split-routing exceptions.
+- `deploy.sh` auto-loads `.env.vpn` when it exists and enables the override if `ENABLE_OPENVPN=1`.
+- The detailed smoke-check lives in `infra/openvpn/README.md`.
+
+Extra config checks:
+
+```bash
+docker compose config
+docker compose --env-file .env --env-file .env.vpn -f docker-compose.yml -f docker-compose.vpn.yml config
+```
+
 ## CI Infrastructure
 Инфраструктурные файлы для Gitea runner и job-образов лежат в `infra/`.
 

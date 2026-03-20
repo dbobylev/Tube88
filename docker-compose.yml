@@ -25,6 +25,8 @@ services:
       TELEGRAM_POLL_TIMEOUT_SECONDS: 30
       POLL_ERROR_DELAY_SECONDS: 3
       HTTP_TIMEOUT_SECONDS: 60
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy

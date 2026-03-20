@@ -36,6 +36,14 @@ logs/
 .env
 .env.*
 !.env.example
+!.env.vpn.example
+
+# Local secrets
+secrets/*
+!secrets/.gitkeep
+!secrets/openvpn/
+secrets/openvpn/*
+!secrets/openvpn/.gitkeep
 
 # OS files
 .DS_Store
