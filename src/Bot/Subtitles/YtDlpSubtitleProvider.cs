@@ -42,6 +42,7 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
         ProcessExecutionResult? processResult = null;
         string? selectedSubtitleSelector = null;
         string? selectedBaseLanguage = null;
+        string? selectedSubtitleSource = null;
         IReadOnlyList<string>? currentArguments = null;
         var step = "list-subs";
 
@@ -87,27 +88,29 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
             var listOutput = CombineToolOutput(processResult);
             EnsureYtDlpSucceeded(processResult, listOutput, step);
 
-            var selection = YtDlpSubtitleListParser.SelectOriginalSubtitle(listOutput);
+            var selection = YtDlpSubtitleListParser.SelectBestSubtitle(listOutput);
             if (selection is null)
             {
                 throw new SubtitleProviderException(
                     SubtitleErrorCode.NoSubtitles,
-                    "Original subtitle track was not found.");
+                    "Subtitle track was not found.");
             }
 
             selectedSubtitleSelector = selection.Selector;
             selectedBaseLanguage = selection.BaseLanguage;
+            selectedSubtitleSource = selection.Source;
 
             await _traceLogger.InfoAsync(
                 component: Component,
-                message: "yt_dlp_original_subtitle_selected",
+                message: "yt_dlp_subtitle_selected",
                 traceId: traceId,
                 details: new
                 {
                     videoUrl,
                     timeoutSeconds = timeout.TotalSeconds,
                     selectedSubtitleSelector,
-                    selectedBaseLanguage
+                    selectedBaseLanguage,
+                    selectedSubtitleSource
                 },
                 cancellationToken: cancellationToken);
 
@@ -115,7 +118,8 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
             var downloadArgs = YtDlpArgumentBuilder.BuildDownload(
                 videoUrl,
                 outputTemplate,
-                selectedSubtitleSelector);
+                selectedSubtitleSelector,
+                selectedSubtitleSource);
             currentArguments = downloadArgs;
 
             await _traceLogger.InfoAsync(
@@ -128,7 +132,8 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                     options.BinaryPath,
                     timeoutSeconds = timeout.TotalSeconds,
                     selectedSubtitleSelector,
-                    selectedBaseLanguage
+                    selectedBaseLanguage,
+                    selectedSubtitleSource
                 },
                 cancellationToken: cancellationToken);
 
@@ -167,6 +172,7 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                     subtitleFile = Path.GetFileName(subtitleFile),
                     parsed.Language,
                     subtitleLength = parsed.Text.Length,
+                    selectedSubtitleSource,
                     stdOut = TrimForLog(processResult.StandardOutput),
                     stdErr = TrimForLog(processResult.StandardError)
                 },
@@ -175,7 +181,7 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
             return new SubtitleResult(
                 Text: parsed.Text,
                 Language: parsed.Language,
-                Source: "auto",
+                Source: selectedSubtitleSource,
                 RawXml: rawXml);
         }
         catch (SubtitleProviderException ex)
@@ -195,6 +201,7 @@ public sealed class YtDlpSubtitleProvider : ISubtitleProvider
                     arguments = currentArguments,
                     selectedSubtitleSelector,
                     selectedBaseLanguage,
+                    selectedSubtitleSource,
                     exitCode = processResult?.ExitCode,
                     timedOut = processResult?.TimedOut,
                     stdOut = TrimForLog(processResult?.StandardOutput),

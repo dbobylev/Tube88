@@ -4,7 +4,7 @@ namespace Bot.Subtitles;
 
 public static partial class YtDlpSubtitleListParser
 {
-    public static YtDlpSubtitleSelection? SelectOriginalSubtitle(string? toolOutput)
+    public static YtDlpSubtitleSelection? SelectBestSubtitle(string? toolOutput)
     {
         if (string.IsNullOrWhiteSpace(toolOutput))
         {
@@ -38,19 +38,15 @@ public static partial class YtDlpSubtitleListParser
             index++;
         }
 
-        var candidates = SelectCandidatePool(tracks);
-        YtDlpSubtitleTrack? selected = null;
-        foreach (var candidate in candidates)
-        {
-            if (selected is null || Compare(candidate, selected) > 0)
-            {
-                selected = candidate;
-            }
-        }
+        var selected = SelectOriginalTrack(tracks)
+            ?? SelectFallbackTrack(tracks);
 
         return selected is null
             ? null
-            : new YtDlpSubtitleSelection(selected.Selector, selected.BaseLanguage);
+            : new YtDlpSubtitleSelection(
+                selected.Selector,
+                selected.BaseLanguage,
+                selected.Section == YtDlpSubtitleSection.Subtitles ? "manual" : "auto");
     }
 
     private static bool TryParseTrack(
@@ -107,21 +103,44 @@ public static partial class YtDlpSubtitleListParser
             : selector;
     }
 
-    private static int Compare(YtDlpSubtitleTrack left, YtDlpSubtitleTrack right)
+    private static YtDlpSubtitleTrack? SelectOriginalTrack(IReadOnlyList<YtDlpSubtitleTrack> tracks)
     {
-        var sectionComparison = GetSectionPriority(left.Section).CompareTo(GetSectionPriority(right.Section));
-        if (sectionComparison != 0)
+        return tracks
+            .Where(static track =>
+                track.IsOriginal
+                && track.Section is YtDlpSubtitleSection.AutomaticCaptions or YtDlpSubtitleSection.Unknown)
+            .OrderByDescending(static track => GetSectionPriority(track.Section))
+            .ThenByDescending(static track => GetOriginalMarkerPriority(track))
+            .ThenBy(static track => track.Index)
+            .FirstOrDefault();
+    }
+
+    private static YtDlpSubtitleTrack? SelectFallbackTrack(IReadOnlyList<YtDlpSubtitleTrack> tracks)
+    {
+        var fallbackPool = tracks.Any(static track => track.Section == YtDlpSubtitleSection.Subtitles)
+            ? tracks.Where(static track => track.Section == YtDlpSubtitleSection.Subtitles)
+            : tracks.Where(static track =>
+                track.Section is YtDlpSubtitleSection.AutomaticCaptions or YtDlpSubtitleSection.Unknown);
+
+        return fallbackPool
+            .OrderByDescending(static track => GetLanguagePriority(track.Selector))
+            .ThenBy(static track => track.Index)
+            .FirstOrDefault();
+    }
+
+    private static int GetLanguagePriority(string selector)
+    {
+        if (selector.StartsWith("ru", StringComparison.OrdinalIgnoreCase))
         {
-            return sectionComparison;
+            return 3;
         }
 
-        var markerComparison = GetOriginalMarkerPriority(left).CompareTo(GetOriginalMarkerPriority(right));
-        if (markerComparison != 0)
+        if (selector.StartsWith("en", StringComparison.OrdinalIgnoreCase))
         {
-            return markerComparison;
+            return 2;
         }
 
-        return right.Index.CompareTo(left.Index);
+        return 1;
     }
 
     private static int GetSectionPriority(YtDlpSubtitleSection section)
@@ -138,23 +157,6 @@ public static partial class YtDlpSubtitleListParser
     private static int GetOriginalMarkerPriority(YtDlpSubtitleTrack track)
     {
         return track.HasOrigSuffix ? 2 : 1;
-    }
-
-    private static IEnumerable<YtDlpSubtitleTrack> SelectCandidatePool(IReadOnlyList<YtDlpSubtitleTrack> tracks)
-    {
-        if (tracks.Any(static track => track.Section == YtDlpSubtitleSection.AutomaticCaptions))
-        {
-            return tracks.Where(static track =>
-                track.Section == YtDlpSubtitleSection.AutomaticCaptions && track.IsOriginal);
-        }
-
-        if (tracks.Any(static track => track.Section == YtDlpSubtitleSection.Unknown))
-        {
-            return tracks.Where(static track =>
-                track.Section == YtDlpSubtitleSection.Unknown && track.IsOriginal);
-        }
-
-        return [];
     }
 
     private static bool TryGetSection(string line, out YtDlpSubtitleSection section)
@@ -195,4 +197,4 @@ public static partial class YtDlpSubtitleListParser
         int Index);
 }
 
-public sealed record YtDlpSubtitleSelection(string Selector, string BaseLanguage);
+public sealed record YtDlpSubtitleSelection(string Selector, string BaseLanguage, string Source);

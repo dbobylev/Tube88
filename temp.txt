@@ -1,0 +1,19 @@
+[info] Available automatic captions for manualFallbackVideo:
+Language      Name                                               Formats
+ab-en-US      Abkhazian from English (United States)             vtt, srt, ttml, srv3, srv2, srv1, json3
+aa-en-US      Afar from English (United States)                  vtt, srt, ttml, srv3, srv2, srv1, json3
+af-en-US      Afrikaans from English (United States)             vtt, srt, ttml, srv3, srv2, srv1, json3
+
+... [Обрезано] Длинный список без метки --orig ...
+
+wo-ru         Wolof from Russian                                 vtt, srt, ttml, srv3, srv2, srv1, json3
+xh-ru         Xhosa from Russian                                 vtt, srt, ttml, srv3, srv2, srv1, json3
+yi-ru         Yiddish from Russian                               vtt, srt, ttml, srv3, srv2, srv1, json3
+yo-ru         Yoruba from Russian                                vtt, srt, ttml, srv3, srv2, srv1, json3
+zu-ru         Zulu from Russian                                  vtt, srt, ttml, srv3, srv2, srv1, json3
+[info] Available subtitles for manualFallbackVideo:
+Language Name                    Formats
+en-US    English (United States) vtt, srt, ttml, srv3, srv2, srv1, json3
+fr-CA    French (Canada)         vtt, srt, ttml, srv3, srv2, srv1, json3
+de-DE    German (Germany)        vtt, srt, ttml, srv3, srv2, srv1, json3
+ru       Russian                 vtt, srt, ttml, srv3, srv2, srv1, json3

@@ -20,7 +20,8 @@ public static class YtDlpArgumentBuilder
     public static IReadOnlyList<string> BuildDownload(
         string videoUrl,
         string outputTemplate,
-        string subtitleSelector)
+        string subtitleSelector,
+        string subtitleSource)
     {
         if (string.IsNullOrWhiteSpace(videoUrl))
         {
@@ -37,11 +38,23 @@ public static class YtDlpArgumentBuilder
             throw new ArgumentException("Subtitle selector is required.", nameof(subtitleSelector));
         }
 
-        // srv1 is an XML subtitle format for YouTube auto captions.
+        if (string.IsNullOrWhiteSpace(subtitleSource))
+        {
+            throw new ArgumentException("Subtitle source is required.", nameof(subtitleSource));
+        }
+
+        var writeSubtitleFlag = subtitleSource switch
+        {
+            "auto" => "--write-auto-subs",
+            "manual" => "--write-subs",
+            _ => throw new ArgumentException("Subtitle source must be 'auto' or 'manual'.", nameof(subtitleSource))
+        };
+
+        // srv1 is an XML subtitle format available for YouTube captions.
         return
         [
             "--skip-download",
-            "--write-auto-subs",
+            writeSubtitleFlag,
             "--js-runtimes", "node",
             "--sub-langs", subtitleSelector,
             "--sub-format", "srv1",

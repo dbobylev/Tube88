@@ -20,12 +20,13 @@ public sealed class YtDlpArgumentBuilderTests
     }
 
     [Fact]
-    public void BuildDownload_UsesExactSubtitleSelector()
+    public void BuildDownload_UsesAutoSubtitleFlag()
     {
         var args = YtDlpArgumentBuilder.BuildDownload(
             videoUrl: "https://youtu.be/abc123",
             outputTemplate: "/tmp/%(id)s.%(ext)s",
-            subtitleSelector: "ru-orig");
+            subtitleSelector: "ru-orig",
+            subtitleSource: "auto");
 
         Assert.Equal(
             [
@@ -35,6 +36,32 @@ public sealed class YtDlpArgumentBuilderTests
                 "node",
                 "--sub-langs",
                 "ru-orig",
+                "--sub-format",
+                "srv1",
+                "--output",
+                "/tmp/%(id)s.%(ext)s",
+                "https://youtu.be/abc123"
+            ],
+            args);
+    }
+
+    [Fact]
+    public void BuildDownload_UsesManualSubtitleFlag()
+    {
+        var args = YtDlpArgumentBuilder.BuildDownload(
+            videoUrl: "https://youtu.be/abc123",
+            outputTemplate: "/tmp/%(id)s.%(ext)s",
+            subtitleSelector: "ru",
+            subtitleSource: "manual");
+
+        Assert.Equal(
+            [
+                "--skip-download",
+                "--write-subs",
+                "--js-runtimes",
+                "node",
+                "--sub-langs",
+                "ru",
                 "--sub-format",
                 "srv1",
                 "--output",

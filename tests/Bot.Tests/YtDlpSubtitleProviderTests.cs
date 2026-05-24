@@ -64,13 +64,75 @@ public sealed class YtDlpSubtitleProviderTests
         Assert.Equal(["--list-subs", "--js-runtimes", "node", videoUrl], processRunner.Calls[0].Arguments);
         Assert.Contains(traceLogger.Entries, entry => entry.Level == "INFO" && entry.Message == "yt_dlp_list_subs_started");
         Assert.Contains(traceLogger.Entries, entry => entry.Level == "INFO" && entry.Message == "yt_dlp_list_subs_completed");
-        Assert.Contains(traceLogger.Entries, entry => entry.Level == "INFO" && entry.Message == "yt_dlp_original_subtitle_selected");
+        Assert.Contains(traceLogger.Entries, entry => entry.Level == "INFO" && entry.Message == "yt_dlp_subtitle_selected");
         Assert.Contains(traceLogger.Entries, entry => entry.Level == "INFO" && entry.Message == "yt_dlp_started");
         Assert.Contains(traceLogger.Entries, entry => entry.Level == "INFO" && entry.Message == "yt_dlp_completed");
     }
 
     [Fact]
-    public async Task GetAutoSubtitlesAsync_ThrowsNoSubtitles_WhenOriginalTrackIsMissing()
+    public async Task GetAutoSubtitlesAsync_DownloadsSelectedManualTrack()
+    {
+        const string videoUrl = "https://www.youtube.com/watch?v=manualFallbackVideo";
+        var traceLogger = new TestTraceLogger();
+        var processRunner = new TestProcessRunner(
+            args =>
+            {
+                Assert.Contains("--list-subs", args);
+                return new ProcessExecutionResult(
+                    ExitCode: 0,
+                    StandardOutput:
+                    """
+                    [info] Available automatic captions for manualFallbackVideo:
+                    Language      Name                                               Formats
+                    ab-en-US      Abkhazian from English (United States)             vtt, srt, ttml, srv3, srv2, srv1, json3
+                    wo-ru         Wolof from Russian                                 vtt, srt, ttml, srv3, srv2, srv1, json3
+
+                    [info] Available subtitles for manualFallbackVideo:
+                    Language Name                    Formats
+                    en-US    English (United States) vtt, srt, ttml, srv3, srv2, srv1, json3
+                    fr-CA    French (Canada)         vtt, srt, ttml, srv3, srv2, srv1, json3
+                    ru       Russian                 vtt, srt, ttml, srv3, srv2, srv1, json3
+                    """,
+                    StandardError: string.Empty,
+                    TimedOut: false);
+            },
+            args =>
+            {
+                Assert.Contains("--write-subs", args);
+                Assert.DoesNotContain("--write-auto-subs", args);
+                Assert.Equal("ru", GetArgumentValue(args, "--sub-langs"));
+
+                var outputTemplate = GetArgumentValue(args, "--output");
+                var outputDir = Path.GetDirectoryName(outputTemplate)!;
+                File.WriteAllText(
+                    Path.Combine(outputDir, "downloaded.ru.srv1"),
+                    """
+                    <transcript lang="ru">
+                      <text start="0.0" dur="1.0">Ручные</text>
+                      <text start="1.0" dur="1.0">субтитры</text>
+                    </transcript>
+                    """);
+
+                return new ProcessExecutionResult(
+                    ExitCode: 0,
+                    StandardOutput: "download complete",
+                    StandardError: string.Empty,
+                    TimedOut: false);
+            });
+
+        var provider = CreateProvider(processRunner, traceLogger);
+
+        var result = await provider.GetAutoSubtitlesAsync(videoUrl, "trace-manual", CancellationToken.None);
+
+        Assert.Equal("Ручные" + Environment.NewLine + "субтитры", result.Text);
+        Assert.Equal("ru", result.Language);
+        Assert.Equal("manual", result.Source);
+        Assert.Equal(2, processRunner.Calls.Count);
+        Assert.Contains(traceLogger.Entries, entry => entry.Level == "INFO" && entry.Message == "yt_dlp_subtitle_selected");
+    }
+
+    [Fact]
+    public async Task GetAutoSubtitlesAsync_ThrowsNoSubtitles_WhenTracksAreMissing()
     {
         var traceLogger = new TestTraceLogger();
         var processRunner = new TestProcessRunner(args =>
@@ -82,8 +144,6 @@ public sealed class YtDlpSubtitleProviderTests
                 """
                 [info] Available automatic captions for abc123:
                 Language    Name       Formats
-                ru          Russian    vtt, srv1
-                en          English    vtt, srv1
                 """,
                 StandardError: string.Empty,
                 TimedOut: false);
@@ -95,7 +155,7 @@ public sealed class YtDlpSubtitleProviderTests
             provider.GetAutoSubtitlesAsync("https://youtu.be/abc123", "trace-missing", CancellationToken.None));
 
         Assert.Equal(SubtitleErrorCode.NoSubtitles, ex.Code);
-        Assert.Equal("Original subtitle track was not found.", ex.Message);
+        Assert.Equal("Subtitle track was not found.", ex.Message);
         Assert.Single(processRunner.Calls);
         Assert.Contains(traceLogger.Entries, entry => entry.Level == "ERROR" && entry.Message == "yt_dlp_failed");
     }
