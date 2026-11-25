@@ -176,8 +176,10 @@ public sealed class OllamaSummaryProviderTests
         Assert.Contains("s2", prompts[2], StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task GenerateSummaryAsync_ReservesContextForEveryRequest_WithoutDroppingTranscriptText()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("low")]
+    public async Task GenerateSummaryAsync_ReservesContextForEveryRequest_WithoutDroppingTranscriptText(string? thinkingLevel)
     {
         const int contextTokens = 32768;
         const int outputTokens = 6144;
@@ -196,6 +198,13 @@ public sealed class OllamaSummaryProviderTests
                 Assert.Equal(outputTokens, options.GetProperty("num_predict").GetInt32());
                 Assert.False(payload.GetProperty("truncate").GetBoolean());
                 Assert.False(payload.GetProperty("shift").GetBoolean());
+                var hasThinkingLevel = payload.TryGetProperty("think", out var think);
+                Assert.Equal(thinkingLevel is not null, hasThinkingLevel);
+                if (hasThinkingLevel)
+                {
+                    Assert.Equal(thinkingLevel, think.GetString());
+                }
+
                 Assert.InRange(Encoding.UTF8.GetByteCount(prompt) + outputTokens, 1, contextTokens - 512);
 
                 var transcriptCharacters = prompt.Count(character => character == '界');
@@ -214,7 +223,7 @@ public sealed class OllamaSummaryProviderTests
                     Content = new StringContent("""{"response":"summary","done":true,"done_reason":"stop"}""")
                 };
             }),
-            new OllamaOptions { MaxInputBytes = 200_000, RetryCount = 0 });
+            new OllamaOptions { MaxInputBytes = 200_000, RetryCount = 0, ThinkingLevel = thinkingLevel });
 
         await provider.GenerateSummaryAsync(transcript, "zh", "trace-context", CancellationToken.None);
 

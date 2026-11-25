@@ -89,6 +89,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
             {
                 endpoint = endpointUri.GetLeftPart(UriPartial.Authority),
                 options.Model,
+                options.ThinkingLevel,
                 options.Temperature,
                 options.ContextTokens,
                 options.MaxOutputTokens,
@@ -476,6 +477,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     Stream: false,
                     Truncate: false,
                     Shift: false,
+                    Think: string.IsNullOrWhiteSpace(options.ThinkingLevel) ? null : options.ThinkingLevel.Trim(),
                     Options: new OllamaGenerateOptions(options.Temperature, options.ContextTokens, options.MaxOutputTokens)),
                 options: JsonOptions)
         };
@@ -577,6 +579,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         bool Stream,
         bool Truncate,
         bool Shift,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Think,
         OllamaGenerateOptions Options);
 
     private sealed record OllamaGenerateOptions(
