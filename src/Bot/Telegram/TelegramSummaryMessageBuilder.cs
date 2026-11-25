@@ -1,3 +1,7 @@
+using System.Text.RegularExpressions;
+using Bot.Summary;
+using Microsoft.Extensions.Options;
+
 namespace Bot.Telegram;
 
 public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuilder
@@ -5,12 +9,17 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
     private const int MaxMessageLength = 3500;
     private const string EmptySummary = "Саммари пустое.";
     private const string ContinuationHeaderTemplate = "*Продолжение саммари 999/999*\nRequestId: `00000000-0000-0000-0000-000000000000`\n\n";
+    private static readonly Regex ThinkingEndMarker = new("</think>|<think/>");
 
     private readonly ITelegramMarkdownFormatter _formatter;
+    private readonly IOptions<OllamaOptions> _ollamaOptions;
 
-    public TelegramSummaryMessageBuilder(ITelegramMarkdownFormatter formatter)
+    public TelegramSummaryMessageBuilder(
+        ITelegramMarkdownFormatter formatter,
+        IOptions<OllamaOptions> ollamaOptions)
     {
         _formatter = formatter;
+        _ollamaOptions = ollamaOptions;
     }
 
     public async Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(
@@ -18,9 +27,18 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
         string summaryText,
         CancellationToken cancellationToken)
     {
-        var normalizedSummary = string.IsNullOrWhiteSpace(summaryText)
-            ? EmptySummary
-            : summaryText.Trim();
+        var normalizedSummary = summaryText?.Trim() ?? string.Empty;
+        if (_ollamaOptions.Value.StripThinkingFromTelegram
+            && ThinkingEndMarker.Match(normalizedSummary) is { Success: true } marker)
+        {
+            normalizedSummary = normalizedSummary[(marker.Index + marker.Length)..].TrimStart();
+        }
+
+        if (normalizedSummary.Length == 0)
+        {
+            normalizedSummary = EmptySummary;
+        }
+
         var maxChunkLength = MaxMessageLength - ContinuationHeaderTemplate.Length;
 
         while (maxChunkLength > 0)

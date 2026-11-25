@@ -39,6 +39,7 @@ public sealed class ConfigurationLoadingTests
             """
             Ollama__BaseUrl=http://10.0.0.5:11434
             Ollama__Model=llama3.2:3b
+            Ollama__StripThinkingFromTelegram=true
             Ollama__TimeoutSeconds=180
             Ollama__Temperature=0.4
             Ollama__MaxInputBytes=65536
@@ -55,6 +56,7 @@ public sealed class ConfigurationLoadingTests
 
         Assert.Equal("http://10.0.0.5:11434", options.BaseUrl);
         Assert.Equal("llama3.2:3b", options.Model);
+        Assert.True(options.StripThinkingFromTelegram);
         Assert.Equal(180, options.TimeoutSeconds);
         Assert.Equal(0.4d, options.Temperature);
         Assert.Equal(65_536, options.MaxInputBytes);

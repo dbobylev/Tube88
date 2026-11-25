@@ -1,4 +1,6 @@
+using Bot.Summary;
 using Bot.Telegram;
+using Microsoft.Extensions.Options;
 using Telegram.Bot.Types.Enums;
 
 namespace Bot.Tests;
@@ -9,7 +11,7 @@ public sealed class TelegramSummaryMessageBuilderTests
     public async Task BuildMessagesAsync_UsesFormatterOutput_AndBuildsHeaders()
     {
         var formatter = new TestFormatter(["chunk one", "chunk two"]);
-        var builder = new TelegramSummaryMessageBuilder(formatter);
+        var builder = new TelegramSummaryMessageBuilder(formatter, Options.Create(new OllamaOptions()));
         var requestId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 
         var messages = await builder.BuildMessagesAsync(
@@ -32,7 +34,7 @@ public sealed class TelegramSummaryMessageBuilderTests
     public async Task BuildMessagesAsync_UsesPlaceholder_WhenSummaryIsEmpty()
     {
         var formatter = new TestFormatter(["formatted empty summary"]);
-        var builder = new TelegramSummaryMessageBuilder(formatter);
+        var builder = new TelegramSummaryMessageBuilder(formatter, Options.Create(new OllamaOptions()));
 
         var messages = await builder.BuildMessagesAsync(
             Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
@@ -41,6 +43,27 @@ public sealed class TelegramSummaryMessageBuilderTests
 
         Assert.False(string.IsNullOrWhiteSpace(formatter.LastMarkdown));
         Assert.Single(messages);
+    }
+
+    [Theory]
+    [InlineData(true, "Reasoning\n</think>\n\n**Summary**", "**Summary**")]
+    [InlineData(true, "Reasoning<think/> First </think> second", "First </think> second")]
+    [InlineData(true, "Plain **summary**", "Plain **summary**")]
+    [InlineData(true, "Reasoning</think>  ", "Саммари пустое.")]
+    [InlineData(false, "Reasoning</think> Summary", "Reasoning</think> Summary")]
+    public async Task BuildMessagesAsync_RespectsThinkingRemovalFlag(
+        bool stripThinking,
+        string summary,
+        string expectedMarkdown)
+    {
+        var formatter = new TestFormatter(["formatted summary"]);
+        var builder = new TelegramSummaryMessageBuilder(
+            formatter,
+            Options.Create(new OllamaOptions { StripThinkingFromTelegram = stripThinking }));
+
+        await builder.BuildMessagesAsync(Guid.NewGuid(), summary, CancellationToken.None);
+
+        Assert.Equal(expectedMarkdown, formatter.LastMarkdown);
     }
 
     [Fact]
@@ -52,7 +75,7 @@ public sealed class TelegramSummaryMessageBuilderTests
             maxUtf16Length >= 3400
                 ? [oversizedChunk]
                 : [safeChunk]);
-        var builder = new TelegramSummaryMessageBuilder(formatter);
+        var builder = new TelegramSummaryMessageBuilder(formatter, Options.Create(new OllamaOptions()));
 
         var messages = await builder.BuildMessagesAsync(
             Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
