@@ -176,6 +176,69 @@ public sealed class OllamaSummaryProviderTests
         Assert.Contains("s2", prompts[2], StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task GenerateSummaryAsync_ReservesContextForEveryRequest_WithoutDroppingTranscriptText()
+    {
+        const int contextTokens = 32768;
+        const int outputTokens = 6144;
+        var transcript = new string('界', 20_000);
+        var transcriptCharactersSent = 0;
+        var transcriptRequests = 0;
+        var mergeRequests = 0;
+        var provider = CreateProvider(
+            new DelegateHttpMessageHandler(async (request, _) =>
+            {
+                using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+                var payload = document.RootElement;
+                var options = payload.GetProperty("options");
+                var prompt = payload.GetProperty("prompt").GetString()!;
+                Assert.Equal(contextTokens, options.GetProperty("num_ctx").GetInt32());
+                Assert.Equal(outputTokens, options.GetProperty("num_predict").GetInt32());
+                Assert.False(payload.GetProperty("truncate").GetBoolean());
+                Assert.False(payload.GetProperty("shift").GetBoolean());
+                Assert.InRange(Encoding.UTF8.GetByteCount(prompt) + outputTokens, 1, contextTokens - 512);
+
+                var transcriptCharacters = prompt.Count(character => character == '界');
+                if (transcriptCharacters > 0)
+                {
+                    transcriptRequests++;
+                    transcriptCharactersSent += transcriptCharacters;
+                }
+                else
+                {
+                    mergeRequests++;
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"response":"summary","done":true,"done_reason":"stop"}""")
+                };
+            }),
+            new OllamaOptions { MaxInputBytes = 200_000, RetryCount = 0 });
+
+        await provider.GenerateSummaryAsync(transcript, "zh", "trace-context", CancellationToken.None);
+
+        Assert.True(transcriptRequests > 1);
+        Assert.Equal(1, mergeRequests);
+        Assert.Equal(transcript.Length, transcriptCharactersSent);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_RejectsPartialAnswer_WhenOllamaStopsAtTokenLimit()
+    {
+        var provider = CreateProvider(
+            new DelegateHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"response":"partial summary","done":true,"done_reason":"length"}""")
+            })),
+            new OllamaOptions { RetryCount = 0 });
+
+        var exception = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
+            provider.GenerateSummaryAsync("subtitle text", "en", "trace-length", CancellationToken.None));
+
+        Assert.Equal(AiSummaryErrorCode.InvalidResponse, exception.Code);
+    }
+
     private static OllamaSummaryProvider CreateProvider(HttpMessageHandler handler, OllamaOptions options)
     {
         var client = new HttpClient(handler)

@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Bot.Logging;
 using Microsoft.Extensions.Options;
 
@@ -10,6 +11,13 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 {
     public const string HttpClientName = "ollama";
     private const string Component = "worker.summary_provider.ollama";
+    // Leave room for the model's chat template and special tokens. For Qwen's
+    // byte-level tokenizer, the UTF-8 size bounds the token count of our text.
+    private const int TemplateTokenReserve = 512;
+    private static readonly int PromptOverheadBytes = Math.Max(
+        Encoding.UTF8.GetByteCount(SummaryPromptBuilder.BuildChunkSummary("x", int.MaxValue, int.MaxValue)) - 1,
+        Encoding.UTF8.GetByteCount(SummaryPromptBuilder.BuildMergePrompt(["x"]))
+            - Encoding.UTF8.GetByteCount(SummaryPromptBuilder.BuildMergeInput(["x"])));
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -50,7 +58,16 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds <= 0 ? 120 : options.TimeoutSeconds);
         var retryCount = Math.Max(0, options.RetryCount);
         var retryBaseDelayMs = Math.Max(50, options.RetryBaseDelayMs);
-        var maxInputBytes = options.MaxInputBytes <= 0 ? 262_144 : options.MaxInputBytes;
+        var configuredInputBytes = options.MaxInputBytes <= 0 ? 262_144 : options.MaxInputBytes;
+        var maxPromptBytes = (long)options.ContextTokens - options.MaxOutputTokens - TemplateTokenReserve;
+        if (options.MaxOutputTokens <= 0 || maxPromptBytes < PromptOverheadBytes + 4)
+        {
+            throw new AiSummaryProviderException(
+                AiSummaryErrorCode.ProviderFailed,
+                "Ollama context budget must leave room for the prompt and generation.");
+        }
+
+        var maxInputBytes = (int)Math.Min(configuredInputBytes, maxPromptBytes - PromptOverheadBytes);
 
         if (!Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var baseUri))
         {
@@ -73,11 +90,12 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 endpoint = endpointUri.GetLeftPart(UriPartial.Authority),
                 options.Model,
                 options.Temperature,
+                options.ContextTokens,
+                options.MaxOutputTokens,
                 inputBytes,
                 maxInputBytes,
                 chunkCount = transcriptChunks.Count,
-                wasChunked,
-                wasTruncated = false
+                wasChunked
             },
             cancellationToken: cancellationToken);
 
@@ -104,8 +122,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     summaryLength = summaryText.Length,
                     inputBytes,
                     chunkCount = transcriptChunks.Count,
-                    wasChunked,
-                    wasTruncated = false
+                    wasChunked
                 },
                 cancellationToken: cancellationToken);
 
@@ -127,8 +144,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     ex.Code,
                     inputBytes,
                     chunkCount = transcriptChunks.Count,
-                    wasChunked,
-                    wasTruncated = false
+                    wasChunked
                 },
                 cancellationToken: cancellationToken);
             throw;
@@ -213,7 +229,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         {
             mergeRound++;
             var batches = BuildMergeBatches(current, maxInputBytes);
-            if (batches.Count == current.Count)
+            if (batches.Count == current.Count
+                || batches.Any(batch => batch.Count == 1 && EstimateMergeItemBytes(batch[0]) > maxInputBytes))
             {
                 stalledMergeRounds++;
                 if (stalledMergeRounds > 2)
@@ -279,28 +296,32 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         int mergeRound,
         CancellationToken cancellationToken)
     {
-        var targetBytes = Math.Max(256, maxInputBytes / 2);
+        var targetBytes = Math.Max(4, maxInputBytes / 2);
         var condensed = new List<string>(summaries.Count);
 
         for (var index = 0; index < summaries.Count; index++)
         {
-            var limitedSummary = SummaryInputLimiter.LimitUtf8(summaries[index], targetBytes, out _);
-            var prompt = SummaryPromptBuilder.BuildCondensePrompt(limitedSummary);
-            var condensedSummary = await GenerateWithRetriesAsync(
-                endpointUri,
-                prompt,
-                options,
-                timeout,
-                retryCount,
-                retryBaseDelayMs,
-                traceId,
-                stage: "condense_summary",
-                stageIndex: index + 1,
-                stageCount: summaries.Count,
-                inputBytes: Encoding.UTF8.GetByteCount(limitedSummary),
-                mergeRound,
-                cancellationToken);
-            condensed.Add(condensedSummary);
+            var parts = SummaryInputLimiter.SplitUtf8(summaries[index], targetBytes);
+            var condensedParts = new List<string>(parts.Count);
+            foreach (var part in parts)
+            {
+                condensedParts.Add(await GenerateWithRetriesAsync(
+                    endpointUri,
+                    SummaryPromptBuilder.BuildCondensePrompt(part),
+                    options,
+                    timeout,
+                    retryCount,
+                    retryBaseDelayMs,
+                    traceId,
+                    stage: "condense_summary",
+                    stageIndex: index + 1,
+                    stageCount: summaries.Count,
+                    inputBytes: Encoding.UTF8.GetByteCount(part),
+                    mergeRound,
+                    cancellationToken));
+            }
+
+            condensed.Add(string.Join("\n\n", condensedParts));
         }
 
         return condensed;
@@ -440,6 +461,11 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
+        if (Encoding.UTF8.GetByteCount(prompt) + (long)options.MaxOutputTokens + TemplateTokenReserve > options.ContextTokens)
+        {
+            throw new AiSummaryProviderException(AiSummaryErrorCode.ProviderFailed, "Ollama prompt exceeds the context budget.");
+        }
+
         var client = _httpClientFactory.CreateClient(HttpClientName);
         using var request = new HttpRequestMessage(HttpMethod.Post, endpointUri)
         {
@@ -448,7 +474,9 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     Model: options.Model,
                     Prompt: prompt,
                     Stream: false,
-                    Options: new OllamaGenerateOptions(options.Temperature)),
+                    Truncate: false,
+                    Shift: false,
+                    Options: new OllamaGenerateOptions(options.Temperature, options.ContextTokens, options.MaxOutputTokens)),
                 options: JsonOptions)
         };
 
@@ -508,6 +536,14 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         try
         {
             using var document = JsonDocument.Parse(responseJson);
+            if ((document.RootElement.TryGetProperty("done_reason", out var doneReason)
+                    && doneReason.ValueKind == JsonValueKind.String
+                    && doneReason.GetString() == "length")
+                || (document.RootElement.TryGetProperty("done", out var done) && done.ValueKind == JsonValueKind.False))
+            {
+                throw new AiSummaryProviderException(AiSummaryErrorCode.InvalidResponse, "Ollama generation stopped before completing.");
+            }
+
             if (!document.RootElement.TryGetProperty("response", out var responseElement)
                 || responseElement.ValueKind != JsonValueKind.String)
             {
@@ -539,7 +575,12 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         string Model,
         string Prompt,
         bool Stream,
+        bool Truncate,
+        bool Shift,
         OllamaGenerateOptions Options);
 
-    private sealed record OllamaGenerateOptions(double Temperature);
+    private sealed record OllamaGenerateOptions(
+        double Temperature,
+        [property: JsonPropertyName("num_ctx")] int ContextTokens,
+        [property: JsonPropertyName("num_predict")] int MaxOutputTokens);
 }
