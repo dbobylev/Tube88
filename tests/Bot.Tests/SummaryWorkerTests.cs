@@ -33,7 +33,7 @@ public sealed class SummaryWorkerTests
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), clock);
         var request = await repository.CreatePendingRequestAsync(
             1001, 2001, "https://youtu.be/dQw4w9WgXcQ", "dQw4w9WgXcQ", "trace-rich", CancellationToken.None,
-            videoTitle: "Название ролика", telegramSourceMessageId: 23);
+            videoTitle: "Название ролика", channelTitle: "Название канала", telegramSourceMessageId: 23);
         Assert.False(await repository.SaveAcknowledgementAndCheckCompletionAsync(request.RequestId, 25, CancellationToken.None));
         Exception? error = errorCode switch
         {
@@ -72,7 +72,12 @@ public sealed class SummaryWorkerTests
         Assert.Equal(expectedLegacyMessages, notifier.Messages.Count(entry => entry.Message.ParseMode == ParseMode.MarkdownV2));
         Assert.Equal(expectedLegacyMessages == 0 ? 0 : 1, builder.Calls.Count);
         Assert.All(notifier.Attempts.Where(message => message.IsRich || message.ParseMode == ParseMode.MarkdownV2),
-            message => Assert.Contains("Название ролика", message.Text, StringComparison.Ordinal));
+            message =>
+            {
+                Assert.Contains("Название ролика", message.Text, StringComparison.Ordinal);
+                Assert.Contains("Название канала", message.Text, StringComparison.Ordinal);
+                Assert.Contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ", message.Text, StringComparison.Ordinal);
+            });
         if (status == "Completed")
         {
             Assert.Equal([(2001L, 23), (2001L, 25)], notifier.Deleted);
@@ -776,11 +781,14 @@ public sealed class SummaryWorkerTests
         public bool CanBuildRich { get; init; }
         public int LegacyPartCount { get; init; } = 1;
 
-        public TelegramOutgoingMessage? TryBuildRichMessage(string videoTitle, string summaryText)
-            => CanBuildRich ? TelegramOutgoingMessage.RichMarkdown($"{videoTitle}\n\n{summaryText}") : null;
+        public TelegramOutgoingMessage? TryBuildRichMessage(
+            string videoTitle, string videoUrl, string? channelTitle, string summaryText)
+            => CanBuildRich ? TelegramOutgoingMessage.RichMarkdown($"{videoTitle}\n{channelTitle}\n{videoUrl}\n\n{summaryText}") : null;
 
         public Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(
             string videoTitle,
+            string videoUrl,
+            string? channelTitle,
             string summaryText,
             CancellationToken cancellationToken)
         {
@@ -792,7 +800,7 @@ public sealed class SummaryWorkerTests
             }
 
             return Task.FromResult<IReadOnlyList<TelegramOutgoingMessage>>(
-                Enumerable.Repeat(TelegramOutgoingMessage.MarkdownV2($"*{videoTitle}*\n\n{summaryText}"),
+                Enumerable.Repeat(TelegramOutgoingMessage.MarkdownV2($"*{videoTitle}*\n{channelTitle}\n{videoUrl}\n\n{summaryText}"),
                     LegacyPartCount).ToArray());
         }
     }

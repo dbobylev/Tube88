@@ -23,22 +23,15 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
         _ollamaOptions = ollamaOptions;
     }
 
-    public TelegramOutgoingMessage? TryBuildRichMessage(string videoTitle, string summaryText)
+    public TelegramOutgoingMessage? TryBuildRichMessage(
+        string videoTitle, string videoUrl, string? channelTitle, string summaryText)
     {
-        var escapedTitle = new StringBuilder();
-        foreach (var character in TelegramVideoTitle.FormatLine(videoTitle))
-        {
-            if (RichTitleSpecialCharacters.Contains(character))
-            {
-                escapedTitle.Append("&#").Append((int)character).Append(';');
-            }
-            else
-            {
-                escapedTitle.Append(character);
-            }
-        }
-
-        var markdown = $"<details><summary>{escapedTitle} · раскрыть</summary>\n\n{NormalizeSummary(summaryText)}\n\n</details>";
+        var title = EscapeRichMarkdown(TelegramVideoTitle.FormatLine(videoTitle));
+        var channelLine = string.IsNullOrWhiteSpace(channelTitle)
+            ? string.Empty
+            : $"**Канал**: {EscapeRichMarkdown(TelegramVideoTitle.FormatLine(channelTitle))}  \n";
+        var markdown = $"<details><summary>{title}</summary>\n\n" +
+            $"{channelLine}**Ссылка**: <{videoUrl}>\n\n{NormalizeSummary(summaryText)}\n\n</details>";
         return markdown.EnumerateRunes().Count() <= MaxRichMessageLength
             ? TelegramOutgoingMessage.RichMarkdown(markdown)
             : null;
@@ -46,23 +39,18 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
 
     public async Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(
         string videoTitle,
+        string videoUrl,
+        string? channelTitle,
         string summaryText,
         CancellationToken cancellationToken)
     {
         var normalizedSummary = NormalizeSummary(summaryText);
-        var escapedTitle = new StringBuilder();
-        foreach (var character in TelegramVideoTitle.FormatLine(videoTitle))
-        {
-            if (MarkdownV2SpecialCharacters.Contains(character))
-            {
-                escapedTitle.Append('\\');
-            }
-
-            escapedTitle.Append(character);
-        }
-
-        var title = escapedTitle.ToString();
-        var maxChunkLength = MaxMessageLength - BuildHeader(title, 0, 2).Length;
+        var title = EscapeMarkdownV2(TelegramVideoTitle.FormatLine(videoTitle));
+        var channelLine = string.IsNullOrWhiteSpace(channelTitle)
+            ? string.Empty
+            : $"*Канал*: {EscapeMarkdownV2(TelegramVideoTitle.FormatLine(channelTitle))}\n";
+        var metadata = $"{channelLine}*Ссылка*: [{EscapeMarkdownV2(videoUrl)}]({videoUrl})\n\n";
+        var maxChunkLength = MaxMessageLength - BuildHeader(title, 0, 2).Length - metadata.Length;
 
         while (maxChunkLength > 0)
         {
@@ -73,7 +61,7 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
             for (var index = 0; index < chunks.Count; index++)
             {
                 var header = BuildHeader(title, index, chunks.Count);
-                var text = header + chunks[index];
+                var text = header + (index == 0 ? metadata : string.Empty) + chunks[index];
                 var overflow = text.Length - MaxMessageLength;
 
                 if (overflow > 0)
@@ -112,5 +100,39 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
     {
         var part = totalCount > 1 ? $" · {index + 1}/{totalCount}" : string.Empty;
         return $"*{title}{part}*\n\n";
+    }
+
+    private static string EscapeMarkdownV2(string text)
+    {
+        var escaped = new StringBuilder();
+        foreach (var character in text)
+        {
+            if (MarkdownV2SpecialCharacters.Contains(character))
+            {
+                escaped.Append('\\');
+            }
+
+            escaped.Append(character);
+        }
+
+        return escaped.ToString();
+    }
+
+    private static string EscapeRichMarkdown(string text)
+    {
+        var escaped = new StringBuilder();
+        foreach (var character in text)
+        {
+            if (RichTitleSpecialCharacters.Contains(character))
+            {
+                escaped.Append("&#").Append((int)character).Append(';');
+            }
+            else
+            {
+                escaped.Append(character);
+            }
+        }
+
+        return escaped.ToString();
     }
 }

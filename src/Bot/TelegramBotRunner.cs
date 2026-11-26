@@ -1,3 +1,4 @@
+using System.Net;
 using Bot.Logging;
 using Bot.Persistence;
 using Bot.Subtitles;
@@ -133,7 +134,7 @@ public sealed class TelegramBotRunner
 
         var acknowledgementMessageId = await _notifier.SendMessageAsync(
             message.ChatId,
-            TelegramOutgoingMessage.PlainText(BuildRequestAcceptedMessage(registration, videoId, metadata)),
+            TelegramOutgoingMessage.Html(BuildRequestAcceptedMessage(registration, videoId, metadata)),
             cancellationToken);
 
         if (message.PrivateChatMessageId is not null && acknowledgementMessageId > 0 &&
@@ -150,9 +151,12 @@ public sealed class TelegramBotRunner
         string videoId,
         YoutubeVideoMetadata metadata)
     {
-        var title = TelegramVideoTitle.FormatLine(metadata.VideoTitle ?? YoutubeUrlParser.BuildWatchUrl(videoId));
+        var videoUrl = YoutubeUrlParser.BuildWatchUrl(videoId);
+        var title = metadata.VideoTitle is { } videoTitle
+            ? $"<b>{WebUtility.HtmlEncode(TelegramVideoTitle.FormatLine(videoTitle))}</b>"
+            : videoUrl;
         var channelLine = metadata.ChannelTitle is { } channel
-            ? $"Канал: {TelegramVideoTitle.FormatLine(channel)}\n"
+            ? $"Канал: {WebUtility.HtmlEncode(TelegramVideoTitle.FormatLine(channel))}\n"
             : string.Empty;
         var header = $"Запрос принят.\n{title}\n{channelLine}\n";
         var queueDescription = registration.QueuePosition == 1

@@ -56,7 +56,7 @@ public sealed class TelegramBotRunnerTests
             HttpTimeoutSeconds = 5
         };
 
-        var metadata = new TestMetadataProvider(new("Название ролика", "Название канала"));
+        var metadata = new TestMetadataProvider(new("Название <ролика>", "Канал & автор"));
         var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings, metadata);
 
         await runner.RunAsync(cts.Token);
@@ -64,17 +64,17 @@ public sealed class TelegramBotRunnerTests
         Assert.Equal(1, repository.CreatePendingCalls);
         Assert.Single(notifier.Messages);
         Assert.Equal(
-            "Запрос принят.\nНазвание ролика\nКанал: Название канала\n\nВы первый в очереди. Примерное время ожидания: 10 минут.",
+            "Запрос принят.\n<b>Название &lt;ролика&gt;</b>\nКанал: Канал &amp; автор\n\nВы первый в очереди. Примерное время ожидания: 10 минут.",
             notifier.Messages[0].Message.Text);
-        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
+        Assert.Equal(ParseMode.Html, notifier.Messages[0].Message.ParseMode);
 
         var saved = repository.LastSaved!;
         Assert.Equal(1001, saved.TelegramUserId);
         Assert.Equal(2001, saved.TelegramChatId);
         Assert.Equal("https://youtu.be/dQw4w9WgXcQ", saved.VideoUrl);
         Assert.Equal("dQw4w9WgXcQ", saved.VideoId);
-        Assert.Equal("Название ролика", saved.VideoTitle);
-        Assert.Equal("Название канала", saved.ChannelTitle);
+        Assert.Equal("Название <ролика>", saved.VideoTitle);
+        Assert.Equal("Канал & автор", saved.ChannelTitle);
         Assert.Equal("dQw4w9WgXcQ", Assert.Single(metadata.VideoIds));
         Assert.False(string.IsNullOrWhiteSpace(saved.TraceId));
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_created");
@@ -116,7 +116,7 @@ public sealed class TelegramBotRunnerTests
         Assert.Equal(
             "Запрос принят.\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n\nВы #3 в очереди. Примерное время ожидания: 30 минут.",
             notifier.Messages[0].Message.Text);
-        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
+        Assert.Equal(ParseMode.Html, notifier.Messages[0].Message.ParseMode);
     }
 
     [Fact]
@@ -155,7 +155,7 @@ public sealed class TelegramBotRunnerTests
         Assert.Equal(
             "Запрос принят.\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\nКанал: Канал с переносом\n\nМодель сейчас недоступна. Вы #4 в очереди. Базовое ожидание: 40 минут, фактическое время может быть больше.",
             notifier.Messages[0].Message.Text);
-        Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
+        Assert.Equal(ParseMode.Html, notifier.Messages[0].Message.ParseMode);
     }
 
     [Fact]
