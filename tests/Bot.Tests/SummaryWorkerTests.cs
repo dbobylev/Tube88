@@ -16,11 +16,12 @@ public sealed class SummaryWorkerTests
 {
     [Theory]
     [InlineData(true, 0, "Completed", 0)]
-    [InlineData(false, 0, "Completed", 1)]
-    [InlineData(true, 400, "Completed", 1)]
-    [InlineData(true, 404, "Completed", 1)]
+    [InlineData(false, 0, "Completed", 2)]
+    [InlineData(true, 400, "Completed", 2)]
+    [InlineData(true, 404, "Completed", 2)]
     [InlineData(true, 429, "Failed", 0)]
     [InlineData(true, -1, "Failed", 0)]
+    [InlineData(false, -2, "Failed", 1)]
     public async Task Worker_FallsBackOnlyForDefinitiveRichRejection(
         bool canBuildRich, int errorCode, string status, int expectedLegacyMessages)
     {
@@ -32,17 +33,19 @@ public sealed class SummaryWorkerTests
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), clock);
         var request = await repository.CreatePendingRequestAsync(
             1001, 2001, "https://youtu.be/dQw4w9WgXcQ", "dQw4w9WgXcQ", "trace-rich", CancellationToken.None,
-            videoTitle: "Название ролика");
+            videoTitle: "Название ролика", telegramSourceMessageId: 23);
+        Assert.False(await repository.SaveAcknowledgementAndCheckCompletionAsync(request.RequestId, 25, CancellationToken.None));
         Exception? error = errorCode switch
         {
             0 => null,
             -1 => new TimeoutException(),
+            -2 => null,
             400 => new ApiRequestException("Bad Request: invalid Rich Message markdown", errorCode),
             404 => new ApiRequestException("Not Found", errorCode),
             _ => new ApiRequestException("Too Many Requests", errorCode)
         };
-        var notifier = new TestNotifier(richException: error);
-        var builder = new TestMessageBuilder { CanBuildRich = canBuildRich };
+        var notifier = new TestNotifier(richException: error) { FailSecondLegacyPart = errorCode == -2 };
+        var builder = new TestMessageBuilder { CanBuildRich = canBuildRich, LegacyPartCount = 2 };
         var workerOptions = CreateWorkerOptions();
         workerOptions.MaxRetryCount = 0;
         using var worker = new SummaryWorker(repository,
@@ -55,6 +58,10 @@ public sealed class SummaryWorkerTests
         try
         {
             await WaitForStatusAsync(options, request.RequestId, status);
+            if (status == "Completed")
+            {
+                await notifier.CleanupFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
         }
         finally
         {
@@ -63,9 +70,18 @@ public sealed class SummaryWorkerTests
 
         Assert.Equal(canBuildRich ? 1 : 0, notifier.Attempts.Count(message => message.IsRich));
         Assert.Equal(expectedLegacyMessages, notifier.Messages.Count(entry => entry.Message.ParseMode == ParseMode.MarkdownV2));
-        Assert.Equal(expectedLegacyMessages, builder.Calls.Count);
+        Assert.Equal(expectedLegacyMessages == 0 ? 0 : 1, builder.Calls.Count);
         Assert.All(notifier.Attempts.Where(message => message.IsRich || message.ParseMode == ParseMode.MarkdownV2),
             message => Assert.Contains("Название ролика", message.Text, StringComparison.Ordinal));
+        if (status == "Completed")
+        {
+            Assert.Equal([(2001L, 23), (2001L, 25)], notifier.Deleted);
+            Assert.Equal(Math.Max(1, expectedLegacyMessages), notifier.MessageCountAtCleanup);
+        }
+        else
+        {
+            Assert.Empty(notifier.Deleted);
+        }
     }
 
     [Fact]
@@ -758,6 +774,7 @@ public sealed class SummaryWorkerTests
 
         public List<MessageBuildCall> Calls { get; } = [];
         public bool CanBuildRich { get; init; }
+        public int LegacyPartCount { get; init; } = 1;
 
         public TelegramOutgoingMessage? TryBuildRichMessage(string videoTitle, string summaryText)
             => CanBuildRich ? TelegramOutgoingMessage.RichMarkdown($"{videoTitle}\n\n{summaryText}") : null;
@@ -775,10 +792,8 @@ public sealed class SummaryWorkerTests
             }
 
             return Task.FromResult<IReadOnlyList<TelegramOutgoingMessage>>(
-            [
-                TelegramOutgoingMessage.MarkdownV2(
-                    $"*{videoTitle}*\n\n{summaryText}")
-            ]);
+                Enumerable.Repeat(TelegramOutgoingMessage.MarkdownV2($"*{videoTitle}*\n\n{summaryText}"),
+                    LegacyPartCount).ToArray());
         }
     }
 
@@ -795,21 +810,38 @@ public sealed class SummaryWorkerTests
 
         public List<TelegramOutgoingMessage> Attempts { get; } = [];
         public List<(long ChatId, TelegramOutgoingMessage Message)> Messages { get; } = [];
+        public List<(long ChatId, int MessageId)> Deleted { get; } = [];
+        public bool FailSecondLegacyPart { get; init; }
+        public int MessageCountAtCleanup { get; private set; }
+        public TaskCompletionSource CleanupFinished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
+        public Task<int> SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
         {
             Attempts.Add(message);
             if (message.IsRich && _richException is not null)
             {
-                return Task.FromException(_richException);
+                return Task.FromException<int>(_richException);
             }
 
             if (_exception is not null)
             {
-                return Task.FromException(_exception);
+                return Task.FromException<int>(_exception);
+            }
+
+            if (FailSecondLegacyPart && message.ParseMode == ParseMode.MarkdownV2 && Messages.Count == 1)
+            {
+                return Task.FromException<int>(new TimeoutException());
             }
 
             Messages.Add((chatId, message));
+            return Task.FromResult(Messages.Count);
+        }
+
+        public Task DeleteMessagesBestEffortAsync(long chatId, IReadOnlyList<int> messageIds, CancellationToken cancellationToken)
+        {
+            MessageCountAtCleanup = Messages.Count;
+            Deleted.AddRange(messageIds.Select(id => (chatId, id)));
+            CleanupFinished.SetResult();
             return Task.CompletedTask;
         }
     }

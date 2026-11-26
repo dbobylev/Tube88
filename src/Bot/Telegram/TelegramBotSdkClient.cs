@@ -28,30 +28,17 @@ public sealed class TelegramBotSdkClient : ITelegramSdkClient
         return updates;
     }
 
-    public async Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
+    public async Task<int> SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
     {
-        if (message.IsRich)
-        {
-            await _client.SendRequest(new SendRichMessageRequest(chatId, message.Text), cancellationToken);
-            return;
-        }
-
-        if (message.ParseMode == ParseMode.None)
-        {
-            await _client.SendMessage(
-                chatId,
-                message.Text,
+        var sent = message.IsRich
+            ? await _client.SendRequest(new SendRichMessageRequest(chatId, message.Text), cancellationToken)
+            : await _client.SendMessage(chatId, message.Text, parseMode: message.ParseMode,
                 cancellationToken: cancellationToken);
-
-            return;
-        }
-
-        await _client.SendMessage(
-            chatId,
-            message.Text,
-            parseMode: message.ParseMode,
-            cancellationToken: cancellationToken);
+        return sent.Id;
     }
+
+    public Task DeleteMessageAsync(long chatId, int messageId, CancellationToken cancellationToken)
+        => _client.DeleteMessage(chatId, messageId, cancellationToken);
 
     private sealed class SendRichMessageRequest(long chatId, string markdown) : RequestBase<Message>("sendRichMessage")
     {

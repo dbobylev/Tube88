@@ -277,6 +277,7 @@ public class SummaryWorker : BackgroundService
         WorkerOptions options,
         CancellationToken cancellationToken)
     {
+        int[] requestMessageIds;
         try
         {
             var preferredMode = _telegramFormattingOptions.Value.SummaryDeliveryMode;
@@ -313,7 +314,7 @@ public class SummaryWorker : BackgroundService
                 messageCount = messages.Count;
             }
 
-            await _requestRepository.MarkCompletedAsync(
+            requestMessageIds = await _requestRepository.MarkCompletedAsync(
                 request.Id,
                 request.TraceId,
                 messageCount,
@@ -380,6 +381,13 @@ public class SummaryWorker : BackgroundService
         catch (Exception ex)
         {
             await HandleDeliveryExceptionAsync(request, ex, options, cancellationToken);
+            return;
+        }
+
+        if (requestMessageIds.Length > 0)
+        {
+            await _telegramNotifier.DeleteMessagesBestEffortAsync(
+                request.TelegramChatId, requestMessageIds, cancellationToken);
         }
     }
 

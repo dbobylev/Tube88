@@ -32,22 +32,39 @@ public sealed class TelegramBotSdkClientTests
         }));
         var client = new TelegramBotSdkClient(new TelegramBotClient("123456:TEST_TOKEN", transport));
 
-        await client.SendMessageAsync(1234,
+        var messageId = await client.SendMessageAsync(1234,
             rich ? TelegramOutgoingMessage.RichMarkdown("# Heading") : TelegramOutgoingMessage.MarkdownV2("**legacy**"),
             CancellationToken.None);
+
+        Assert.Equal(1, messageId);
     }
 
-    private sealed class RequestHandler(Func<HttpRequestMessage, Task> inspect) : HttpMessageHandler
+    [Fact]
+    public async Task DeleteMessageAsync_UsesChatAndMessageIds()
+    {
+        using var transport = new HttpClient(new RequestHandler(async request =>
+        {
+            Assert.EndsWith("/deleteMessage", request.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            Assert.Equal(1234, document.RootElement.GetProperty("chat_id").GetInt64());
+            Assert.Equal(25, document.RootElement.GetProperty("message_id").GetInt32());
+        }, """{"ok":true,"result":true}"""));
+        var client = new TelegramBotSdkClient(new TelegramBotClient("123456:TEST_TOKEN", transport));
+
+        await client.DeleteMessageAsync(1234, 25, CancellationToken.None);
+    }
+
+    private sealed class RequestHandler(
+        Func<HttpRequestMessage, Task> inspect,
+        string response = """{"ok":true,"result":{"message_id":1,"date":0,"chat":{"id":1234,"type":"private"}}}""")
+        : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             await inspect(request);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(
-                    """{"ok":true,"result":{"message_id":1,"date":0,"chat":{"id":1234,"type":"private"}}}""",
-                    Encoding.UTF8,
-                    "application/json")
+                Content = new StringContent(response, Encoding.UTF8, "application/json")
             };
         }
     }

@@ -37,7 +37,8 @@ public sealed class PostgresRequestRepository : IRequestRepository
         string traceId,
         CancellationToken cancellationToken,
         string? videoTitle = null,
-        string? channelTitle = null)
+        string? channelTitle = null,
+        int? telegramSourceMessageId = null)
     {
         var requestId = Guid.NewGuid();
         var now = _clock.UtcNow;
@@ -61,6 +62,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
             Id = requestId,
             TelegramUserId = telegramUserId.ToString(),
             TelegramChatId = telegramChatId,
+            TelegramSourceMessageId = telegramSourceMessageId,
             VideoUrl = videoUrl,
             VideoId = videoId,
             VideoTitle = videoTitle,
@@ -104,6 +106,18 @@ public sealed class PostgresRequestRepository : IRequestRepository
             queuePosition,
             estimatedWaitMinutes,
             isModelUnavailable);
+    }
+
+    public async Task<bool> SaveAcknowledgementAndCheckCompletionAsync(
+        Guid requestId, int messageId, CancellationToken cancellationToken)
+    {
+        await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var updated = await dbContext.SummaryRequests
+            .Where(request => request.Id == requestId && request.Status != CompletedStatus)
+            .ExecuteUpdateAsync(update => update.SetProperty(request => request.TelegramAckMessageId, messageId),
+                cancellationToken);
+        return updated == 0 && await dbContext.SummaryRequests
+            .AnyAsync(request => request.Id == requestId && request.Status == CompletedStatus, cancellationToken);
     }
 
     public async Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken)
@@ -252,7 +266,7 @@ public sealed class PostgresRequestRepository : IRequestRepository
             .SingleOrDefaultAsync(cancellationToken);
     }
 
-    public async Task MarkCompletedAsync(
+    public async Task<int[]> MarkCompletedAsync(
         Guid requestId,
         string traceId,
         int deliveredMessageCount,
@@ -280,7 +294,20 @@ public sealed class PostgresRequestRepository : IRequestRepository
             now));
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        int[] messageIds = [];
+        if (request.TelegramSourceMessageId is int sourceMessageId)
+        {
+            // The completed row is locked until commit. Read any confirmation saved before that update.
+            var ackMessageId = await dbContext.SummaryRequests
+                .Where(x => x.Id == requestId)
+                .Select(x => x.TelegramAckMessageId)
+                .SingleAsync(cancellationToken);
+            messageIds = ackMessageId is int ack ? [sourceMessageId, ack] : [sourceMessageId];
+        }
+
         await transaction.CommitAsync(cancellationToken);
+        return messageIds;
     }
 
     public async Task MarkWaitingModelAsync(

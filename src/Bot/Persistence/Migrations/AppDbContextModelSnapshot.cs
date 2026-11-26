@@ -147,9 +147,17 @@ namespace Bot.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("status");
 
+                    b.Property<int?>("TelegramAckMessageId")
+                        .HasColumnType("integer")
+                        .HasColumnName("telegram_ack_message_id");
+
                     b.Property<long>("TelegramChatId")
                         .HasColumnType("bigint")
                         .HasColumnName("telegram_chat_id");
+
+                    b.Property<int?>("TelegramSourceMessageId")
+                        .HasColumnType("integer")
+                        .HasColumnName("telegram_source_message_id");
 
                     b.Property<string>("TelegramUserId")
                         .IsRequired()

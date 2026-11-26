@@ -112,7 +112,8 @@ public sealed class TelegramBotRunner
             traceId,
             cancellationToken,
             metadata.VideoTitle,
-            metadata.ChannelTitle);
+            metadata.ChannelTitle,
+            message.PrivateChatMessageId);
 
         await _traceLogger.InfoAsync(
             component: Component,
@@ -130,10 +131,18 @@ public sealed class TelegramBotRunner
             },
             cancellationToken: cancellationToken);
 
-        await _notifier.SendMessageAsync(
+        var acknowledgementMessageId = await _notifier.SendMessageAsync(
             message.ChatId,
             TelegramOutgoingMessage.PlainText(BuildRequestAcceptedMessage(registration, videoId, metadata)),
             cancellationToken);
+
+        if (message.PrivateChatMessageId is not null && acknowledgementMessageId > 0 &&
+            await _repository.SaveAcknowledgementAndCheckCompletionAsync(
+                registration.RequestId, acknowledgementMessageId, cancellationToken))
+        {
+            // The worker already completed delivery and took responsibility for the source message.
+            await _notifier.DeleteMessagesBestEffortAsync(message.ChatId, [acknowledgementMessageId], cancellationToken);
+        }
     }
 
     private static string BuildRequestAcceptedMessage(

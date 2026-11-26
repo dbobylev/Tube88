@@ -20,7 +20,40 @@ public sealed class PostgresRequestRepositoryTests
 
         Assert.Contains("ALTER TABLE summary_requests ADD channel_title text;", upgradeSql, StringComparison.Ordinal);
         Assert.Contains("ALTER TABLE summary_requests ADD video_title text;", upgradeSql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TelegramMessageIdsMigration_AddsNullableColumnsToExistingPostgresSchema()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=localhost;Database=migration_test")
+            .Options;
+        using var context = new AppDbContext(options);
+        var upgradeSql = context.GetService<IMigrator>().GenerateScript(
+            "20261126000000_AddVideoMetadata", "20261126010000_AddTelegramRequestMessageIds");
+
+        Assert.Contains("ALTER TABLE summary_requests ADD telegram_source_message_id integer;", upgradeSql, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE summary_requests ADD telegram_ack_message_id integer;", upgradeSql, StringComparison.Ordinal);
         Assert.False(context.Database.HasPendingModelChanges());
+    }
+
+    [Fact]
+    public async Task MarkCompletedAsync_LeavesLateAcknowledgementForTheCallerToDelete()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await EnsureCreatedAsync(options);
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options),
+            new FakeClock(new DateTime(2026, 11, 26, 1, 0, 0, DateTimeKind.Utc)));
+        var request = await repository.CreatePendingRequestAsync(1001, 2001, "https://youtu.be/dQw4w9WgXcQ",
+            "dQw4w9WgXcQ", "trace", CancellationToken.None, telegramSourceMessageId: 23);
+
+        var messageIds = await repository.MarkCompletedAsync(request.RequestId, "trace", 1, CancellationToken.None);
+        var completed = await repository.SaveAcknowledgementAndCheckCompletionAsync(request.RequestId, 25, CancellationToken.None);
+
+        Assert.Equal([23], messageIds);
+        Assert.True(completed);
     }
 
     [Fact]

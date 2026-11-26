@@ -8,6 +8,27 @@ namespace Bot.Tests;
 
 public sealed class TelegramBotRunnerTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_DeletesAcknowledgementOnlyIfDeliveryAlreadyCompleted(bool completed)
+    {
+        using var cts = new CancellationTokenSource();
+        var updateSource = new TestUpdateSource(
+            [new TelegramInboundMessage(1, 2001, 1001, "https://youtu.be/dQw4w9WgXcQ", PrivateChatMessageId: 23)], cts);
+        var notifier = new TestNotifier();
+        var repository = new TestRepository { CompletedWhenSavingAcknowledgement = completed };
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, new TestTraceLogger(),
+            new AppSettings { TelegramBotToken = "token", PostgresConnectionString = "Host=localhost;Database=test" },
+            new TestMetadataProvider(new(null, null)));
+
+        await runner.RunAsync(cts.Token);
+
+        Assert.Equal(23, repository.LastSaved!.SourceMessageId);
+        Assert.Equal((repository.RegistrationToReturn.RequestId, 25), repository.Acknowledgement);
+        Assert.Equal(completed ? [(2001L, 25)] : [], notifier.Deleted);
+    }
+
     [Fact]
     public async Task RunAsync_SendsQueueConfirmation_WhenQueueIsEmpty()
     {
@@ -199,9 +220,17 @@ public sealed class TelegramBotRunnerTests
     {
         public List<(long ChatId, TelegramOutgoingMessage Message)> Messages { get; } = [];
 
-        public Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
+        public List<(long ChatId, int MessageId)> Deleted { get; } = [];
+
+        public Task<int> SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
         {
             Messages.Add((chatId, message));
+            return Task.FromResult(25);
+        }
+
+        public Task DeleteMessagesBestEffortAsync(long chatId, IReadOnlyList<int> messageIds, CancellationToken cancellationToken)
+        {
+            Deleted.AddRange(messageIds.Select(id => (chatId, id)));
             return Task.CompletedTask;
         }
     }
@@ -210,16 +239,27 @@ public sealed class TelegramBotRunnerTests
     {
         public int CreatePendingCalls { get; private set; }
         public SavedRequest? LastSaved { get; private set; }
+        public bool CompletedWhenSavingAcknowledgement { get; init; }
+        public (Guid RequestId, int MessageId)? Acknowledgement { get; private set; }
         public PendingRequestRegistration RegistrationToReturn { get; set; } =
             new(Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), 1, 10, false);
 
         public Task<PendingRequestRegistration> CreatePendingRequestAsync(
             long telegramUserId, long telegramChatId, string videoUrl, string videoId, string traceId,
-            CancellationToken cancellationToken, string? videoTitle = null, string? channelTitle = null)
+            CancellationToken cancellationToken, string? videoTitle = null, string? channelTitle = null,
+            int? telegramSourceMessageId = null)
         {
             CreatePendingCalls++;
-            LastSaved = new SavedRequest(telegramUserId, telegramChatId, videoUrl, videoId, traceId, videoTitle, channelTitle);
+            LastSaved = new SavedRequest(telegramUserId, telegramChatId, videoUrl, videoId, traceId,
+                videoTitle, channelTitle, telegramSourceMessageId);
             return Task.FromResult(RegistrationToReturn);
+        }
+
+        public Task<bool> SaveAcknowledgementAndCheckCompletionAsync(
+            Guid requestId, int messageId, CancellationToken cancellationToken)
+        {
+            Acknowledgement = (requestId, messageId);
+            return Task.FromResult(CompletedWhenSavingAcknowledgement);
         }
 
         public Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken)
@@ -242,7 +282,7 @@ public sealed class TelegramBotRunnerTests
             throw new NotSupportedException();
         }
 
-        public Task MarkCompletedAsync(Guid requestId, string traceId, int deliveredMessageCount, CancellationToken cancellationToken)
+        public Task<int[]> MarkCompletedAsync(Guid requestId, string traceId, int deliveredMessageCount, CancellationToken cancellationToken)
         {
             throw new NotSupportedException();
         }
@@ -265,7 +305,7 @@ public sealed class TelegramBotRunnerTests
 
     private sealed record SavedRequest(
         long TelegramUserId, long TelegramChatId, string VideoUrl, string VideoId, string TraceId,
-        string? VideoTitle, string? ChannelTitle);
+        string? VideoTitle, string? ChannelTitle, int? SourceMessageId);
 
     private sealed class TestMetadataProvider(YoutubeVideoMetadata metadata) : IYoutubeVideoMetadataProvider
     {

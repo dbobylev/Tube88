@@ -10,7 +10,11 @@ public interface IRequestRepository
         string traceId,
         CancellationToken cancellationToken,
         string? videoTitle = null,
-        string? channelTitle = null);
+        string? channelTitle = null,
+        int? telegramSourceMessageId = null);
+
+    Task<bool> SaveAcknowledgementAndCheckCompletionAsync(
+        Guid requestId, int messageId, CancellationToken cancellationToken);
 
     Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken);
 
@@ -24,7 +28,7 @@ public interface IRequestRepository
 
     Task<SummaryRequestFailureInfo?> GetFailureInfoAsync(Guid requestId, CancellationToken cancellationToken);
 
-    Task MarkCompletedAsync(
+    Task<int[]> MarkCompletedAsync(
         Guid requestId,
         string traceId,
         int deliveredMessageCount,
