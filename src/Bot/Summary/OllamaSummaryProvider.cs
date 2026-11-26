@@ -363,27 +363,62 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
             try
             {
-                var summaryText = await SendGenerateRequestAsync(
+                using var response = await SendGenerateRequestAsync(
                     endpointUri,
                     prompt,
                     options,
                     timeout,
                     cancellationToken);
 
+                var payload = response.RootElement;
+                var promptTokens = ReadMetric(payload, "prompt_eval_count");
+                var cachedPromptTokens = ReadMetric(payload, "prompt_eval_cached_count");
+                var generatedTokens = ReadMetric(payload, "eval_count");
+                var generationNanoseconds = ReadMetric(payload, "eval_duration");
+                var doneReason = payload.TryGetProperty("done_reason", out var reason)
+                    && reason.ValueKind == JsonValueKind.String ? reason.GetString() : null;
+                var responseError = ReadSummaryText(payload, doneReason, out var summaryText);
+
+                var details = new
+                {
+                    stage,
+                    stageIndex,
+                    stageCount,
+                    attempt,
+                    inputBytes,
+                    summaryLength = responseError is null ? (int?)summaryText.Length : null,
+                    mergeRound,
+                    options.ContextTokens,
+                    options.MaxOutputTokens,
+                    doneReason,
+                    promptTokens,
+                    cachedPromptTokens,
+                    generatedTokens,
+                    totalTokens = promptTokens + generatedTokens,
+                    generationMs = generationNanoseconds / 1_000_000d,
+                    generationTokensPerSecond = generationNanoseconds > 0
+                        ? generatedTokens * 1_000_000_000d / generationNanoseconds
+                        : null
+                };
+
+                if (responseError is not null)
+                {
+                    var invalidResponse = new AiSummaryProviderException(AiSummaryErrorCode.InvalidResponse, responseError);
+                    await _traceLogger.ErrorAsync(
+                        component: Component,
+                        message: "ollama_summary_stage_invalid_response",
+                        exception: invalidResponse,
+                        traceId: traceId,
+                        details: details,
+                        cancellationToken: cancellationToken);
+                    throw invalidResponse;
+                }
+
                 await _traceLogger.InfoAsync(
                     component: Component,
                     message: "ollama_summary_stage_completed",
                     traceId: traceId,
-                    details: new
-                    {
-                        stage,
-                        stageIndex,
-                        stageCount,
-                        attempt,
-                        inputBytes,
-                        summaryLength = summaryText.Length,
-                        mergeRound
-                    },
+                    details: details,
                     cancellationToken: cancellationToken);
 
                 return summaryText;
@@ -455,7 +490,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         return Encoding.UTF8.GetByteCount(text) + 32;
     }
 
-    private async Task<string> SendGenerateRequestAsync(
+    private async Task<JsonDocument> SendGenerateRequestAsync(
         Uri endpointUri,
         string prompt,
         OllamaOptions options,
@@ -522,11 +557,11 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 throw new AiSummaryProviderException(AiSummaryErrorCode.Timeout, "Ollama response read timed out.");
             }
 
-            return ParseSummaryText(content);
+            return ParseGenerateResponse(content);
         }
     }
 
-    private static string ParseSummaryText(string responseJson)
+    private static JsonDocument ParseGenerateResponse(string responseJson)
     {
         if (string.IsNullOrWhiteSpace(responseJson))
         {
@@ -537,32 +572,14 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
         try
         {
-            using var document = JsonDocument.Parse(responseJson);
-            if ((document.RootElement.TryGetProperty("done_reason", out var doneReason)
-                    && doneReason.ValueKind == JsonValueKind.String
-                    && doneReason.GetString() == "length")
-                || (document.RootElement.TryGetProperty("done", out var done) && done.ValueKind == JsonValueKind.False))
+            var document = JsonDocument.Parse(responseJson);
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
             {
-                throw new AiSummaryProviderException(AiSummaryErrorCode.InvalidResponse, "Ollama generation stopped before completing.");
+                return document;
             }
 
-            if (!document.RootElement.TryGetProperty("response", out var responseElement)
-                || responseElement.ValueKind != JsonValueKind.String)
-            {
-                throw new AiSummaryProviderException(
-                    AiSummaryErrorCode.InvalidResponse,
-                    "Ollama response does not contain a valid 'response' field.");
-            }
-
-            var text = responseElement.GetString()?.Trim();
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                throw new AiSummaryProviderException(
-                    AiSummaryErrorCode.InvalidResponse,
-                    "Ollama response field 'response' is empty.");
-            }
-
-            return text;
+            document.Dispose();
+            throw new AiSummaryProviderException(AiSummaryErrorCode.InvalidResponse, "Ollama response JSON must be an object.");
         }
         catch (JsonException ex)
         {
@@ -571,6 +588,33 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 "Failed to parse Ollama response JSON.",
                 ex);
         }
+    }
+
+    private static long? ReadMetric(JsonElement response, string name)
+    {
+        return response.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt64(out var count)
+            && count >= 0 ? count : null;
+    }
+
+    private static string? ReadSummaryText(JsonElement response, string? doneReason, out string summaryText)
+    {
+        summaryText = string.Empty;
+        if (doneReason == "length"
+            || (response.TryGetProperty("done", out var done) && done.ValueKind == JsonValueKind.False))
+        {
+            return "Ollama generation stopped before completing.";
+        }
+
+        if (!response.TryGetProperty("response", out var responseElement)
+            || responseElement.ValueKind != JsonValueKind.String)
+        {
+            return "Ollama response does not contain a valid 'response' field.";
+        }
+
+        summaryText = responseElement.GetString()!.Trim();
+        return summaryText.Length == 0 ? "Ollama response field 'response' is empty." : null;
     }
 
     private sealed record OllamaGenerateRequest(

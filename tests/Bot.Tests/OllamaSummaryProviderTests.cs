@@ -248,14 +248,51 @@ public sealed class OllamaSummaryProviderTests
         Assert.Equal(AiSummaryErrorCode.InvalidResponse, exception.Code);
     }
 
-    private static OllamaSummaryProvider CreateProvider(HttpMessageHandler handler, OllamaOptions options)
+    [Theory]
+    [InlineData("stop", "ollama_summary_stage_completed")]
+    [InlineData("length", "ollama_summary_stage_invalid_response")]
+    public async Task GenerateSummaryAsync_LogsTokenUsageForCompletedAndLimitedResponses(string doneReason, string eventName)
+    {
+        var logger = new TestTraceLogger();
+        var provider = CreateProvider(
+            new DelegateHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""
+                    {"response":"summary","done":true,"done_reason":"{{doneReason}}","prompt_eval_count":120,
+                    "prompt_eval_cached_count":20,"eval_count":80,"eval_duration":2000000000}
+                    """)
+            })),
+            new OllamaOptions { RetryCount = 0 },
+            logger);
+
+        if (doneReason == "length")
+        {
+            await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
+                provider.GenerateSummaryAsync("subtitle text", "en", "trace-usage", CancellationToken.None));
+        }
+        else
+        {
+            await provider.GenerateSummaryAsync("subtitle text", "en", "trace-usage", CancellationToken.None);
+        }
+
+        var details = JsonSerializer.SerializeToElement(Assert.Single(logger.Events, entry => entry.Message == eventName).Details);
+        Assert.Equal(120, details.GetProperty("promptTokens").GetInt64());
+        Assert.Equal(20, details.GetProperty("cachedPromptTokens").GetInt64());
+        Assert.Equal(80, details.GetProperty("generatedTokens").GetInt64());
+        Assert.Equal(200, details.GetProperty("totalTokens").GetInt64());
+        Assert.Equal(2000d, details.GetProperty("generationMs").GetDouble());
+        Assert.Equal(40d, details.GetProperty("generationTokensPerSecond").GetDouble());
+        Assert.Equal(doneReason, details.GetProperty("doneReason").GetString());
+    }
+
+    private static OllamaSummaryProvider CreateProvider(HttpMessageHandler handler, OllamaOptions options, TestTraceLogger? logger = null)
     {
         var client = new HttpClient(handler)
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
         var factory = new TestHttpClientFactory(client);
-        return new OllamaSummaryProvider(factory, Options.Create(options), new TestTraceLogger());
+        return new OllamaSummaryProvider(factory, Options.Create(options), logger ?? new TestTraceLogger());
     }
 
     private sealed class DelegateHttpMessageHandler : HttpMessageHandler
@@ -290,6 +327,8 @@ public sealed class OllamaSummaryProviderTests
 
     private sealed class TestTraceLogger : ITraceLogger
     {
+        public List<(string Message, object? Details)> Events { get; } = [];
+
         public Task InfoAsync(
             string component,
             string message,
@@ -298,6 +337,7 @@ public sealed class OllamaSummaryProviderTests
             object? details = null,
             CancellationToken cancellationToken = default)
         {
+            Events.Add((message, details));
             return Task.CompletedTask;
         }
 
@@ -310,6 +350,7 @@ public sealed class OllamaSummaryProviderTests
             object? details = null,
             CancellationToken cancellationToken = default)
         {
+            Events.Add((message, details));
             return Task.CompletedTask;
         }
     }
