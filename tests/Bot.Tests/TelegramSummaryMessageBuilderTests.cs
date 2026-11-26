@@ -14,20 +14,21 @@ public sealed class TelegramSummaryMessageBuilderTests
         var formatter = new TestFormatter(["legacy"]);
         var builder = new TelegramSummaryMessageBuilder(
             formatter, Options.Create(new OllamaOptions { StripThinkingFromTelegram = true }));
-        var requestId = Guid.Empty;
-        var minimal = builder.TryBuildRichMessage(requestId, "x")!;
+        const string title = "Видео </summary> [&]\n🙂";
+        var minimal = builder.TryBuildRichMessage(title, "x")!;
         var headerLength = minimal.Text.EnumerateRunes().Count() - 1;
         var maximum = string.Concat(Enumerable.Repeat("🙂", 32_768 - headerLength));
 
-        var example = builder.TryBuildRichMessage(requestId, "private reasoning</think>" + new string('я', 31_227));
+        var example = builder.TryBuildRichMessage(title, "private reasoning</think>" + new string('я', 31_227));
         Assert.NotNull(example);
         Assert.True(example.IsRich);
-        Assert.StartsWith("<details><summary>Саммари готово · раскрыть</summary>", example.Text, StringComparison.Ordinal);
+        Assert.StartsWith("<details><summary>Видео &#60;/summary&#62; &#91;&#38;&#93; 🙂 · раскрыть</summary>",
+            example.Text, StringComparison.Ordinal);
         Assert.EndsWith("</details>", example.Text, StringComparison.Ordinal);
-        Assert.Contains($"RequestId: `{requestId}`", example.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("RequestId:", example.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("private reasoning", example.Text, StringComparison.Ordinal);
-        Assert.NotNull(builder.TryBuildRichMessage(requestId, maximum));
-        Assert.Null(builder.TryBuildRichMessage(requestId, maximum + "🙂"));
+        Assert.NotNull(builder.TryBuildRichMessage(title, maximum));
+        Assert.Null(builder.TryBuildRichMessage(title, maximum + "🙂"));
         Assert.Empty(formatter.MaxUtf16Lengths);
     }
 
@@ -36,21 +37,19 @@ public sealed class TelegramSummaryMessageBuilderTests
     {
         var formatter = new TestFormatter(["chunk one", "chunk two"]);
         var builder = new TelegramSummaryMessageBuilder(formatter, Options.Create(new OllamaOptions()));
-        var requestId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
-
         var messages = await builder.BuildMessagesAsync(
-            requestId,
+            "Видео [1]\n_*",
             "  summary **text**  ",
             CancellationToken.None);
 
         Assert.Equal("summary **text**", formatter.LastMarkdown);
-        Assert.Equal(3419, formatter.LastMaxUtf16Length);
+        Assert.Equal(3500 - "*Видео \\[1\\] \\_\\* · 1/2*\n\n".Length, formatter.LastMaxUtf16Length);
         Assert.Equal(2, messages.Count);
         Assert.Equal(ParseMode.MarkdownV2, messages[0].ParseMode);
         Assert.Equal(ParseMode.MarkdownV2, messages[1].ParseMode);
-        Assert.Contains("RequestId: `aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`", messages[0].Text, StringComparison.Ordinal);
+        Assert.StartsWith("*Видео \\[1\\] \\_\\* · 1/2*\n\n", messages[0].Text, StringComparison.Ordinal);
         Assert.EndsWith("chunk one", messages[0].Text, StringComparison.Ordinal);
-        Assert.Contains("2/2", messages[1].Text, StringComparison.Ordinal);
+        Assert.StartsWith("*Видео \\[1\\] \\_\\* · 2/2*\n\n", messages[1].Text, StringComparison.Ordinal);
         Assert.EndsWith("chunk two", messages[1].Text, StringComparison.Ordinal);
     }
 
@@ -61,7 +60,7 @@ public sealed class TelegramSummaryMessageBuilderTests
         var builder = new TelegramSummaryMessageBuilder(formatter, Options.Create(new OllamaOptions()));
 
         var messages = await builder.BuildMessagesAsync(
-            Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+            "Видео",
             "   ",
             CancellationToken.None);
 
@@ -85,7 +84,7 @@ public sealed class TelegramSummaryMessageBuilderTests
             formatter,
             Options.Create(new OllamaOptions { StripThinkingFromTelegram = stripThinking }));
 
-        await builder.BuildMessagesAsync(Guid.NewGuid(), summary, CancellationToken.None);
+        await builder.BuildMessagesAsync("Видео", summary, CancellationToken.None);
 
         Assert.Equal(expectedMarkdown, formatter.LastMarkdown);
     }
@@ -102,7 +101,7 @@ public sealed class TelegramSummaryMessageBuilderTests
         var builder = new TelegramSummaryMessageBuilder(formatter, Options.Create(new OllamaOptions()));
 
         var messages = await builder.BuildMessagesAsync(
-            Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+            "Видео",
             "summary",
             CancellationToken.None);
 
@@ -111,6 +110,22 @@ public sealed class TelegramSummaryMessageBuilderTests
         var message = Assert.Single(messages);
         Assert.Equal(ParseMode.MarkdownV2, message.ParseMode);
         Assert.EndsWith(safeChunk, message.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BuildMessagesAsync_TruncatesLongTitleWithoutSplittingUnicode()
+    {
+        var title = string.Concat(Enumerable.Repeat("🙂", 201));
+        var formatter = new TestFormatter((_, limit) => [new string('x', limit), "continued"]);
+        var builder = new TelegramSummaryMessageBuilder(formatter, Options.Create(new OllamaOptions()));
+
+        var messages = await builder.BuildMessagesAsync(title, "summary", CancellationToken.None);
+
+        var expectedTitle = string.Concat(Enumerable.Repeat("🙂", 199)) + "…";
+        Assert.StartsWith($"*{expectedTitle} · 1/2*\n\n", messages[0].Text, StringComparison.Ordinal);
+        Assert.Equal(3500, messages[0].Text.Length);
+        Assert.StartsWith($"<details><summary>{expectedTitle} · раскрыть</summary>",
+            builder.TryBuildRichMessage(title, "summary")!.Text, StringComparison.Ordinal);
     }
 
     private sealed class TestFormatter : ITelegramMarkdownFormatter

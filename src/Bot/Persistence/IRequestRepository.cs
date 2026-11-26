@@ -8,7 +8,9 @@ public interface IRequestRepository
         string videoUrl,
         string videoId,
         string traceId,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? videoTitle = null,
+        string? channelTitle = null);
 
     Task<SummaryRequestWorkItem?> TryAcquireNextRequestAsync(CancellationToken cancellationToken);
 

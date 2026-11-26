@@ -1,4 +1,5 @@
 using Bot.Persistence;
+using Bot.Subtitles;
 using Bot.Telegram;
 using Bot.Logging;
 using Telegram.Bot.Types.Enums;
@@ -34,14 +35,15 @@ public sealed class TelegramBotRunnerTests
             HttpTimeoutSeconds = 5
         };
 
-        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings);
+        var metadata = new TestMetadataProvider(new("Название ролика", "Название канала"));
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings, metadata);
 
         await runner.RunAsync(cts.Token);
 
         Assert.Equal(1, repository.CreatePendingCalls);
         Assert.Single(notifier.Messages);
         Assert.Equal(
-            "Запрос принят. RequestId: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa. Вы первый в очереди. Примерное время ожидания: 10 минут.",
+            "Запрос принят.\nНазвание ролика\nКанал: Название канала\n\nВы первый в очереди. Примерное время ожидания: 10 минут.",
             notifier.Messages[0].Message.Text);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
 
@@ -50,6 +52,9 @@ public sealed class TelegramBotRunnerTests
         Assert.Equal(2001, saved.TelegramChatId);
         Assert.Equal("https://youtu.be/dQw4w9WgXcQ", saved.VideoUrl);
         Assert.Equal("dQw4w9WgXcQ", saved.VideoId);
+        Assert.Equal("Название ролика", saved.VideoTitle);
+        Assert.Equal("Название канала", saved.ChannelTitle);
+        Assert.Equal("dQw4w9WgXcQ", Assert.Single(metadata.VideoIds));
         Assert.False(string.IsNullOrWhiteSpace(saved.TraceId));
         Assert.Contains(traceLogger.Entries, x => x.Message == "request_created");
     }
@@ -81,13 +86,14 @@ public sealed class TelegramBotRunnerTests
             HttpTimeoutSeconds = 5
         };
 
-        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings);
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings,
+            new TestMetadataProvider(new(null, null)));
 
         await runner.RunAsync(cts.Token);
 
         Assert.Single(notifier.Messages);
         Assert.Equal(
-            "Запрос принят. RequestId: bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb. Вы #3 в очереди. Примерное время ожидания: 30 минут.",
+            "Запрос принят.\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n\nВы #3 в очереди. Примерное время ожидания: 30 минут.",
             notifier.Messages[0].Message.Text);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
     }
@@ -119,13 +125,14 @@ public sealed class TelegramBotRunnerTests
             HttpTimeoutSeconds = 5
         };
 
-        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings);
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings,
+            new TestMetadataProvider(new(null, "Канал\nс переносом")));
 
         await runner.RunAsync(cts.Token);
 
         Assert.Single(notifier.Messages);
         Assert.Equal(
-            "Запрос принят. RequestId: cccccccc-cccc-cccc-cccc-cccccccccccc. Модель сейчас недоступна. Вы #4 в очереди. Базовое ожидание: 40 минут, фактическое время может быть больше.",
+            "Запрос принят.\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\nКанал: Канал с переносом\n\nМодель сейчас недоступна. Вы #4 в очереди. Базовое ожидание: 40 минут, фактическое время может быть больше.",
             notifier.Messages[0].Message.Text);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
     }
@@ -150,11 +157,13 @@ public sealed class TelegramBotRunnerTests
             HttpTimeoutSeconds = 5
         };
 
-        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings);
+        var metadata = new TestMetadataProvider(new(null, null));
+        var runner = new TelegramBotRunner(updateSource, notifier, repository, traceLogger, settings, metadata);
 
         await runner.RunAsync(cts.Token);
 
         Assert.Equal(0, repository.CreatePendingCalls);
+        Assert.Empty(metadata.VideoIds);
         Assert.Single(notifier.Messages);
         Assert.Contains("корректную ссылку", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
@@ -178,10 +187,10 @@ public sealed class TelegramBotRunnerTests
             if (!_sent)
             {
                 _sent = true;
-                _cancellation.Cancel();
                 return Task.FromResult(_messages);
             }
 
+            _cancellation.Cancel();
             return Task.FromResult<IReadOnlyList<TelegramInboundMessage>>([]);
         }
     }
@@ -204,10 +213,12 @@ public sealed class TelegramBotRunnerTests
         public PendingRequestRegistration RegistrationToReturn { get; set; } =
             new(Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), 1, 10, false);
 
-        public Task<PendingRequestRegistration> CreatePendingRequestAsync(long telegramUserId, long telegramChatId, string videoUrl, string videoId, string traceId, CancellationToken cancellationToken)
+        public Task<PendingRequestRegistration> CreatePendingRequestAsync(
+            long telegramUserId, long telegramChatId, string videoUrl, string videoId, string traceId,
+            CancellationToken cancellationToken, string? videoTitle = null, string? channelTitle = null)
         {
             CreatePendingCalls++;
-            LastSaved = new SavedRequest(telegramUserId, telegramChatId, videoUrl, videoId, traceId);
+            LastSaved = new SavedRequest(telegramUserId, telegramChatId, videoUrl, videoId, traceId, videoTitle, channelTitle);
             return Task.FromResult(RegistrationToReturn);
         }
 
@@ -252,7 +263,21 @@ public sealed class TelegramBotRunnerTests
         }
     }
 
-    private sealed record SavedRequest(long TelegramUserId, long TelegramChatId, string VideoUrl, string VideoId, string TraceId);
+    private sealed record SavedRequest(
+        long TelegramUserId, long TelegramChatId, string VideoUrl, string VideoId, string TraceId,
+        string? VideoTitle, string? ChannelTitle);
+
+    private sealed class TestMetadataProvider(YoutubeVideoMetadata metadata) : IYoutubeVideoMetadataProvider
+    {
+        public List<string> VideoIds { get; } = [];
+
+        public Task<YoutubeVideoMetadata> GetAsync(string videoId, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            VideoIds.Add(videoId);
+            return Task.FromResult(metadata);
+        }
+    }
 
     private sealed class TestTraceLogger : ITraceLogger
     {

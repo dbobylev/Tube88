@@ -1,5 +1,6 @@
 using Bot.Logging;
 using Bot.Persistence;
+using Bot.Subtitles;
 using Bot.Telegram;
 
 namespace Bot;
@@ -13,19 +14,22 @@ public sealed class TelegramBotRunner
     private readonly IRequestRepository _repository;
     private readonly ITraceLogger _traceLogger;
     private readonly AppSettings _settings;
+    private readonly IYoutubeVideoMetadataProvider _metadataProvider;
 
     public TelegramBotRunner(
         ITelegramUpdateSource updateSource,
         ITelegramNotifier notifier,
         IRequestRepository repository,
         ITraceLogger traceLogger,
-        AppSettings settings)
+        AppSettings settings,
+        IYoutubeVideoMetadataProvider metadataProvider)
     {
         _updateSource = updateSource;
         _notifier = notifier;
         _repository = repository;
         _traceLogger = traceLogger;
         _settings = settings;
+        _metadataProvider = metadataProvider;
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -99,13 +103,16 @@ public sealed class TelegramBotRunner
         }
 
         var telegramUserId = message.FromUserId ?? message.ChatId;
+        var metadata = await _metadataProvider.GetAsync(videoId, cancellationToken);
         var registration = await _repository.CreatePendingRequestAsync(
             telegramUserId,
             message.ChatId,
             text,
             videoId,
             traceId,
-            cancellationToken);
+            cancellationToken,
+            metadata.VideoTitle,
+            metadata.ChannelTitle);
 
         await _traceLogger.InfoAsync(
             component: Component,
@@ -125,26 +132,32 @@ public sealed class TelegramBotRunner
 
         await _notifier.SendMessageAsync(
             message.ChatId,
-            TelegramOutgoingMessage.PlainText(BuildRequestAcceptedMessage(registration)),
+            TelegramOutgoingMessage.PlainText(BuildRequestAcceptedMessage(registration, videoId, metadata)),
             cancellationToken);
     }
 
-    private static string BuildRequestAcceptedMessage(PendingRequestRegistration registration)
+    private static string BuildRequestAcceptedMessage(
+        PendingRequestRegistration registration,
+        string videoId,
+        YoutubeVideoMetadata metadata)
     {
+        var title = TelegramVideoTitle.FormatLine(metadata.VideoTitle ?? YoutubeUrlParser.BuildWatchUrl(videoId));
+        var channelLine = metadata.ChannelTitle is { } channel
+            ? $"Канал: {TelegramVideoTitle.FormatLine(channel)}\n"
+            : string.Empty;
+        var header = $"Запрос принят.\n{title}\n{channelLine}\n";
         var queueDescription = registration.QueuePosition == 1
             ? "первый"
             : $"#{registration.QueuePosition}";
 
         if (registration.IsModelUnavailable)
         {
-            return
-                $"Запрос принят. RequestId: {registration.RequestId}. " +
+            return header +
                 $"Модель сейчас недоступна. Вы {queueDescription} в очереди. " +
                 $"Базовое ожидание: {registration.EstimatedWaitMinutes} минут, фактическое время может быть больше.";
         }
 
-        return
-            $"Запрос принят. RequestId: {registration.RequestId}. Вы {queueDescription} в очереди. " +
+        return header + $"Вы {queueDescription} в очереди. " +
             $"Примерное время ожидания: {registration.EstimatedWaitMinutes} минут.";
     }
 }

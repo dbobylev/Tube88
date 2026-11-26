@@ -1,11 +1,28 @@
 using Bot.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace Bot.Tests;
 
 public sealed class PostgresRequestRepositoryTests
 {
+    [Fact]
+    public void VideoMetadataMigration_AddsNullableColumnsToExistingPostgresSchema()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=localhost;Database=migration_test")
+            .Options;
+        using var context = new AppDbContext(options);
+        var upgradeSql = context.GetService<IMigrator>().GenerateScript(
+            "20260314143653_AddLastRequestLogView", "20261126000000_AddVideoMetadata");
+
+        Assert.Contains("ALTER TABLE summary_requests ADD channel_title text;", upgradeSql, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE summary_requests ADD video_title text;", upgradeSql, StringComparison.Ordinal);
+        Assert.False(context.Database.HasPendingModelChanges());
+    }
+
     [Fact]
     public async Task CreatePendingRequestAsync_CreatesRequestAndExpectedEvents()
     {
@@ -70,7 +87,9 @@ public sealed class PostgresRequestRepositoryTests
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-123",
-            cancellationToken: CancellationToken.None)).RequestId;
+            cancellationToken: CancellationToken.None,
+            videoTitle: "Название\nролика",
+            channelTitle: "Название канала")).RequestId;
 
         var workItem = await repository.TryAcquireNextRequestAsync(CancellationToken.None);
 
@@ -78,6 +97,8 @@ public sealed class PostgresRequestRepositoryTests
         Assert.Equal(requestId, workItem!.Id);
         Assert.Equal("Pending", workItem.PreviousStatus);
         Assert.Equal(2001, workItem.TelegramChatId);
+        Assert.Equal("Название\nролика", workItem.VideoTitle);
+        Assert.Equal("Название канала", workItem.ChannelTitle);
 
         await using var verifyContext = new AppDbContext(options);
         var request = await verifyContext.SummaryRequests.SingleAsync(x => x.Id == requestId);
@@ -97,7 +118,7 @@ public sealed class PostgresRequestRepositoryTests
         try
         {
             var options = new DbContextOptionsBuilder<AppDbContext>()
-                .UseSqlite($"Data Source={databasePath}")
+                .UseSqlite($"Data Source={databasePath};Pooling=False")
                 .Options;
 
             await EnsureCreatedAsync(options);

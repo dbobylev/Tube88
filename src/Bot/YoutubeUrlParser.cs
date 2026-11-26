@@ -6,6 +6,8 @@ public static class YoutubeUrlParser
 {
     private static readonly Regex VideoIdRegex = new("^[A-Za-z0-9_-]{11}$", RegexOptions.Compiled);
 
+    public static string BuildWatchUrl(string videoId) => $"https://www.youtube.com/watch?v={videoId}";
+
     public static bool TryExtractVideoId(string input, out string videoId)
     {
         videoId = string.Empty;

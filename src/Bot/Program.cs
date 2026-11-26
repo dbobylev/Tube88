@@ -45,6 +45,7 @@ builder.Services.AddSingleton<ISystemClock, SystemClock>();
 builder.Services.AddSingleton<IRequestRepository, PostgresRequestRepository>();
 builder.Services.AddSingleton<ITraceLogger, TraceLogger>();
 builder.Services.AddSingleton<IExternalProcessRunner, ExternalProcessRunner>();
+builder.Services.AddSingleton<IYoutubeVideoMetadataProvider, YtDlpVideoMetadataProvider>();
 builder.Services.AddSingleton<ISubtitleProvider, YtDlpSubtitleProvider>();
 builder.Services.AddHttpClient(OllamaSummaryProvider.HttpClientName, client =>
 {

@@ -31,7 +31,8 @@ public sealed class SummaryWorkerTests
         var clock = new FakeClock(new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc));
         var repository = new PostgresRequestRepository(new TestDbContextFactory(options), clock);
         var request = await repository.CreatePendingRequestAsync(
-            1001, 2001, "https://youtu.be/dQw4w9WgXcQ", "dQw4w9WgXcQ", "trace-rich", CancellationToken.None);
+            1001, 2001, "https://youtu.be/dQw4w9WgXcQ", "dQw4w9WgXcQ", "trace-rich", CancellationToken.None,
+            videoTitle: "Название ролика");
         Exception? error = errorCode switch
         {
             0 => null,
@@ -63,6 +64,8 @@ public sealed class SummaryWorkerTests
         Assert.Equal(canBuildRich ? 1 : 0, notifier.Attempts.Count(message => message.IsRich));
         Assert.Equal(expectedLegacyMessages, notifier.Messages.Count(entry => entry.Message.ParseMode == ParseMode.MarkdownV2));
         Assert.Equal(expectedLegacyMessages, builder.Calls.Count);
+        Assert.All(notifier.Attempts.Where(message => message.IsRich || message.ParseMode == ParseMode.MarkdownV2),
+            message => Assert.Contains("Название ролика", message.Text, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -128,7 +131,7 @@ public sealed class SummaryWorkerTests
         Assert.Equal("summary text", messageBuilder.Calls[0].SummaryText);
         Assert.Single(notifier.Messages);
         Assert.Equal(2001, notifier.Messages[0].ChatId);
-        Assert.Contains("Саммари готово", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
+        Assert.Equal("https://www.youtube.com/watch?v=dQw4w9WgXcQ", messageBuilder.Calls[0].VideoTitle);
         Assert.Equal(ParseMode.MarkdownV2, notifier.Messages[0].Message.ParseMode);
         Assert.Contains("WorkerPicked", events);
         Assert.Contains("SubtitlesFetched", events);
@@ -161,7 +164,8 @@ public sealed class SummaryWorkerTests
             videoUrl: "https://youtu.be/dQw4w9WgXcQ",
             videoId: "dQw4w9WgXcQ",
             traceId: "trace-delivery",
-            cancellationToken: CancellationToken.None)).RequestId;
+            cancellationToken: CancellationToken.None,
+            videoTitle: "Название для повторной доставки")).RequestId;
 
         var traceLogger = new TestTraceLogger();
         var notifier = new TestNotifier(new InvalidOperationException("telegram unavailable"));
@@ -240,6 +244,7 @@ public sealed class SummaryWorkerTests
         Assert.Equal(1, subtitleProvider.CallCount);
         Assert.Equal(1, aiProvider.CallCount);
         Assert.Single(resumedNotifier.Messages);
+        Assert.Contains("Название для повторной доставки", resumedNotifier.Messages[0].Message.Text, StringComparison.Ordinal);
         Assert.Contains(traceLogger.Entries, x => x.Message == "delivery_failed" && x.RequestId == requestId);
         Assert.Contains(traceLogger.Entries, x => x.Message == "summary_reused_for_delivery" && x.RequestId == requestId);
         Assert.Contains("DeliverySucceeded", finalEvents);
@@ -487,6 +492,7 @@ public sealed class SummaryWorkerTests
         Assert.Equal(1, request.RetryCount);
         Assert.Single(notifier.Messages);
         Assert.Equal(ParseMode.None, notifier.Messages[0].Message.ParseMode);
+        Assert.Contains($"RequestId: {requestId}", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
         Assert.Contains("Status: Failed", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
         Assert.Contains("ErrorCode: ai.model_unavailable", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
         Assert.Contains($"ErrorMessage: {request.ErrorMessage}", notifier.Messages[0].Message.Text, StringComparison.Ordinal);
@@ -753,15 +759,15 @@ public sealed class SummaryWorkerTests
         public List<MessageBuildCall> Calls { get; } = [];
         public bool CanBuildRich { get; init; }
 
-        public TelegramOutgoingMessage? TryBuildRichMessage(Guid requestId, string summaryText)
-            => CanBuildRich ? TelegramOutgoingMessage.RichMarkdown(summaryText) : null;
+        public TelegramOutgoingMessage? TryBuildRichMessage(string videoTitle, string summaryText)
+            => CanBuildRich ? TelegramOutgoingMessage.RichMarkdown($"{videoTitle}\n\n{summaryText}") : null;
 
         public Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(
-            Guid requestId,
+            string videoTitle,
             string summaryText,
             CancellationToken cancellationToken)
         {
-            Calls.Add(new MessageBuildCall(requestId, summaryText));
+            Calls.Add(new MessageBuildCall(videoTitle, summaryText));
 
             if (_exception is not null)
             {
@@ -771,7 +777,7 @@ public sealed class SummaryWorkerTests
             return Task.FromResult<IReadOnlyList<TelegramOutgoingMessage>>(
             [
                 TelegramOutgoingMessage.MarkdownV2(
-                    $"*Саммари готово*\nRequestId: `{requestId}`\n\n{summaryText}")
+                    $"*{videoTitle}*\n\n{summaryText}")
             ]);
         }
     }
@@ -838,6 +844,6 @@ public sealed class SummaryWorkerTests
         }
     }
 
-    private sealed record MessageBuildCall(Guid RequestId, string SummaryText);
+    private sealed record MessageBuildCall(string VideoTitle, string SummaryText);
     private sealed record TraceEntry(string Level, string Component, string Message, string? TraceId, Guid? RequestId);
 }

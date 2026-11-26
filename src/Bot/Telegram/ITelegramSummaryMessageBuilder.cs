@@ -2,10 +2,10 @@ namespace Bot.Telegram;
 
 public interface ITelegramSummaryMessageBuilder
 {
-    TelegramOutgoingMessage? TryBuildRichMessage(Guid requestId, string summaryText);
+    TelegramOutgoingMessage? TryBuildRichMessage(string videoTitle, string summaryText);
 
     Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(
-        Guid requestId,
+        string videoTitle,
         string summaryText,
         CancellationToken cancellationToken);
 }

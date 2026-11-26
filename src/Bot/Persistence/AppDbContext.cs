@@ -33,6 +33,8 @@ public sealed class AppDbContext : DbContext
             entity.Property(x => x.TelegramChatId).HasColumnName("telegram_chat_id").IsRequired();
             entity.Property(x => x.VideoUrl).HasColumnName("video_url").IsRequired();
             entity.Property(x => x.VideoId).HasColumnName("video_id").IsRequired();
+            entity.Property(x => x.VideoTitle).HasColumnName("video_title");
+            entity.Property(x => x.ChannelTitle).HasColumnName("channel_title");
             entity.Property(x => x.Status).HasColumnName("status").IsRequired();
             entity.Property(x => x.ErrorCode).HasColumnName("error_code");
             entity.Property(x => x.ErrorMessage).HasColumnName("error_message");

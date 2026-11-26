@@ -114,6 +114,10 @@ namespace Bot.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<string>("ChannelTitle")
+                        .HasColumnType("text")
+                        .HasColumnName("channel_title");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -165,6 +169,10 @@ namespace Bot.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("video_id");
+
+                    b.Property<string>("VideoTitle")
+                        .HasColumnType("text")
+                        .HasColumnName("video_title");
 
                     b.Property<string>("VideoUrl")
                         .IsRequired()

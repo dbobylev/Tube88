@@ -7,4 +7,6 @@ public sealed record SummaryRequestWorkItem(
     string TraceId,
     long TelegramChatId,
     int RetryCount,
-    string PreviousStatus);
+    string PreviousStatus,
+    string? VideoTitle = null,
+    string? ChannelTitle = null);

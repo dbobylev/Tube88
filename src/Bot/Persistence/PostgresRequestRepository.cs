@@ -35,7 +35,9 @@ public sealed class PostgresRequestRepository : IRequestRepository
         string videoUrl,
         string videoId,
         string traceId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? videoTitle = null,
+        string? channelTitle = null)
     {
         var requestId = Guid.NewGuid();
         var now = _clock.UtcNow;
@@ -61,6 +63,8 @@ public sealed class PostgresRequestRepository : IRequestRepository
             TelegramChatId = telegramChatId,
             VideoUrl = videoUrl,
             VideoId = videoId,
+            VideoTitle = videoTitle,
+            ChannelTitle = channelTitle,
             Status = PendingStatus,
             TraceId = traceId,
             RetryCount = 0,
@@ -152,7 +156,9 @@ public sealed class PostgresRequestRepository : IRequestRepository
             acquired.TraceId,
             acquired.TelegramChatId,
             acquired.RetryCount,
-            acquired.PreviousStatus);
+            acquired.PreviousStatus,
+            acquired.VideoTitle,
+            acquired.ChannelTitle);
     }
 
     public async Task SaveGeneratedSummaryAsync(
@@ -418,6 +424,8 @@ public sealed class PostgresRequestRepository : IRequestRepository
                       request.telegram_chat_id,
                       request.video_url,
                       request.video_id,
+                      request.video_title,
+                      request.channel_title,
                       request.trace_id,
                       request.retry_count,
                       candidate.status AS previous_status;
@@ -448,10 +456,18 @@ public sealed class PostgresRequestRepository : IRequestRepository
                 TelegramChatId = reader.GetInt64(reader.GetOrdinal("telegram_chat_id")),
                 VideoUrl = reader.GetString(reader.GetOrdinal("video_url")),
                 VideoId = reader.GetString(reader.GetOrdinal("video_id")),
+                VideoTitle = ReadOptionalString("video_title"),
+                ChannelTitle = ReadOptionalString("channel_title"),
                 TraceId = reader.GetString(reader.GetOrdinal("trace_id")),
                 RetryCount = reader.GetInt32(reader.GetOrdinal("retry_count")),
                 PreviousStatus = reader.GetString(reader.GetOrdinal("previous_status"))
             };
+
+            string? ReadOptionalString(string columnName)
+            {
+                var ordinal = reader.GetOrdinal(columnName);
+                return reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+            }
         }
         catch (PostgresException ex)
         {
@@ -499,6 +515,8 @@ public sealed class PostgresRequestRepository : IRequestRepository
                     TelegramChatId = x.TelegramChatId,
                     VideoUrl = x.VideoUrl,
                     VideoId = x.VideoId,
+                    VideoTitle = x.VideoTitle,
+                    ChannelTitle = x.ChannelTitle,
                     TraceId = x.TraceId,
                     RetryCount = x.RetryCount,
                     PreviousStatus = x.Status
@@ -560,6 +578,8 @@ public sealed class PostgresRequestRepository : IRequestRepository
         public long TelegramChatId { get; init; }
         public string VideoUrl { get; init; } = string.Empty;
         public string VideoId { get; init; } = string.Empty;
+        public string? VideoTitle { get; init; }
+        public string? ChannelTitle { get; init; }
         public string TraceId { get; init; } = string.Empty;
         public int RetryCount { get; init; }
         public string PreviousStatus { get; init; } = string.Empty;

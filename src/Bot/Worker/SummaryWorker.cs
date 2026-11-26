@@ -283,9 +283,10 @@ public class SummaryWorker : BackgroundService
             var actualMode = SummaryDeliveryMode.Legacy;
             var messageCount = 0;
             string? fallbackReason = null;
+            var videoTitle = request.VideoTitle ?? YoutubeUrlParser.BuildWatchUrl(request.VideoId);
             if (preferredMode == SummaryDeliveryMode.Rich)
             {
-                var richMessage = _telegramMessageBuilder.TryBuildRichMessage(request.Id, content.SummaryText);
+                var richMessage = _telegramMessageBuilder.TryBuildRichMessage(videoTitle, content.SummaryText);
                 if (richMessage is null)
                 {
                     fallbackReason = "rich_text_too_long";
@@ -307,7 +308,7 @@ public class SummaryWorker : BackgroundService
 
             if (actualMode == SummaryDeliveryMode.Legacy)
             {
-                var messages = await _telegramMessageBuilder.BuildMessagesAsync(request.Id, content.SummaryText, cancellationToken);
+                var messages = await _telegramMessageBuilder.BuildMessagesAsync(videoTitle, content.SummaryText, cancellationToken);
                 await SendAsync(messages, actualMode);
                 messageCount = messages.Count;
             }
