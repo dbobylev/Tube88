@@ -121,6 +121,36 @@ public static class SummaryInputLimiter
         return chunks;
     }
 
+    internal static int FindMidpointBoundary(string text)
+    {
+        var midpoint = text.Length / 2;
+        var radius = Math.Min(1024, text.Length / 8);
+        var boundary = midpoint;
+        var bestPriority = 0;
+        for (var index = Math.Max(1, midpoint - radius); index <= Math.Min(text.Length - 1, midpoint + radius); index++)
+        {
+            if (TryGetBreakPriority(text, index - 1, out var priority)
+                && (priority > bestPriority
+                    || (priority == bestPriority && Math.Abs(index - midpoint) < Math.Abs(boundary - midpoint))))
+            {
+                boundary = index;
+                bestPriority = priority;
+            }
+        }
+
+        if (boundary > 0 && char.IsHighSurrogate(text[boundary - 1]) && char.IsLowSurrogate(text[boundary]))
+        {
+            boundary--;
+        }
+
+        if (boundary == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(text), "The budget is too small to fit one character.");
+        }
+
+        return boundary;
+    }
+
     private static int FindMaxEndIndex(string input, int start, int maxBytes)
     {
         var low = start;

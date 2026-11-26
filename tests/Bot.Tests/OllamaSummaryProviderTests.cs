@@ -196,7 +196,10 @@ public sealed class OllamaSummaryProviderTests
                 if (body.TryGetProperty("_debug_render_only", out var renderOnly) && renderOnly.GetBoolean())
                 {
                     renderRequests++;
-                    Assert.Contains(transcript, prompt, StringComparison.Ordinal);
+                    if (renderRequests == 1)
+                    {
+                        Assert.Contains(transcript, prompt, StringComparison.Ordinal);
+                    }
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new StringContent("""{"_debug_info":{"rendered_template":"Qwen rendered prompt"}}""")
@@ -220,12 +223,78 @@ public sealed class OllamaSummaryProviderTests
 
         var result = await provider.GenerateSummaryAsync(transcript, "zh", "trace-budget", CancellationToken.None);
 
-        Assert.Equal(1, renderRequests);
+        Assert.True(renderRequests >= 1);
         Assert.Equal("Qwen rendered prompt", tokenizer.Input);
         Assert.Equal(expectedGenerations, prompts.Count);
         Assert.Equal(transcript.Length, prompts.Sum(prompt => prompt.Count(character => character == '界')));
         Assert.All(prompts, prompt => Assert.DoesNotContain("reasoning</think>", prompt, StringComparison.Ordinal));
         Assert.Equal("final summary", result.SummaryText);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_PlansLongTranscriptAndFinalMergeByTokens()
+    {
+        var transcript = new string('界', 134_040);
+        var fragmentSummary = new string('s', 13_000);
+        var transcriptPrompts = new List<string>();
+        var mergePrompts = new List<string>();
+        var tokenizer = new TestTokenizer(prompt =>
+            prompt.Count(character => character == '界') / 2 + prompt.Length / 5);
+        var provider = CreateProvider(
+            new DelegateHttpMessageHandler(async (request, _) =>
+            {
+                using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+                var body = document.RootElement;
+                var prompt = body.GetProperty("prompt").GetString()!;
+                if (body.TryGetProperty("_debug_render_only", out var renderOnly) && renderOnly.GetBoolean())
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(new
+                        {
+                            _debug_info = new { rendered_template = prompt }
+                        }))
+                    };
+                }
+
+                var isTranscript = prompt.Contains('界');
+                if (isTranscript)
+                {
+                    transcriptPrompts.Add(prompt);
+                }
+                else
+                {
+                    Assert.Contains("Частичные резюме:", prompt, StringComparison.Ordinal);
+                    mergePrompts.Add(prompt);
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        response = isTranscript ? fragmentSummary : "final summary",
+                        done_reason = "stop"
+                    }))
+                };
+            }),
+            new OllamaOptions
+            {
+                Model = "qwen3.8-27b-iq2-s-text:32k",
+                ContextTokens = 49_152,
+                MaxOutputTokens = 16_384,
+                MaxInputBytes = 200_000,
+                RetryCount = 0
+            },
+            processRunner: tokenizer);
+
+        var result = await provider.GenerateSummaryAsync(transcript, "zh", "trace-long", CancellationToken.None);
+
+        Assert.Equal("final summary", result.SummaryText);
+        Assert.Equal(4, transcriptPrompts.Count);
+        Assert.Equal(transcript.Length, transcriptPrompts.Sum(prompt => prompt.Count(character => character == '界')));
+        var merge = Assert.Single(mergePrompts);
+        Assert.Equal(4 * fragmentSummary.Length, merge.Count(character => character == 's'));
+        Assert.Equal(5, tokenizer.Requests);
     }
 
     [Theory]
@@ -351,9 +420,12 @@ public sealed class OllamaSummaryProviderTests
         return new OllamaSummaryProvider(factory, Options.Create(options), logger ?? new TestTraceLogger(), processRunner);
     }
 
-    private sealed class TestTokenizer(int count) : IExternalProcessRunner
+    private sealed class TestTokenizer(Func<string, int> count) : IExternalProcessRunner
     {
+        public TestTokenizer(int count) : this(_ => count) { }
+
         public string? Input { get; private set; }
+        public int Requests { get; private set; }
 
         public Task<ProcessExecutionResult> RunAsync(
             string fileName,
@@ -363,7 +435,8 @@ public sealed class OllamaSummaryProviderTests
             string? standardInput = null)
         {
             Input = standardInput;
-            return Task.FromResult(new ProcessExecutionResult(0, count.ToString(), string.Empty, false));
+            Requests++;
+            return Task.FromResult(new ProcessExecutionResult(0, count(standardInput!).ToString(), string.Empty, false));
         }
     }
 

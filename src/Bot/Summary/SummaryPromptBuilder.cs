@@ -45,12 +45,19 @@ public static class SummaryPromptBuilder
             return Build(transcript);
         }
 
+        return BuildFragmentSummary(transcript, $"Это фрагмент {chunkNumber} из {chunkCount}. ");
+    }
+
+    internal static string BuildFragmentSummary(string transcript) => BuildFragmentSummary(transcript, "");
+
+    private static string BuildFragmentSummary(string transcript, string position)
+    {
         return
             $"""
              Ты делаешь резюме фрагмента длинного видеотранскрипта.
              Всегда отвечай на русском языке, даже если исходный транскрипт на другом языке.
              Пиши только по фактам, не добавляй сведения вне текста и не теряй имена, числа, договоренности и выводы.
-             Это фрагмент {chunkNumber} из {chunkCount}. Сделай самодостаточное резюме именно этого фрагмента, чтобы его потом можно было объединить с другими фрагментами.
+             {position}Сделай самодостаточное резюме именно этого фрагмента, чтобы его потом можно было объединить с другими фрагментами.
              
              Фрагмент транскрипта:
              {transcript}

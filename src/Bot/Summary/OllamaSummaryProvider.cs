@@ -83,17 +83,13 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
         var endpointUri = new Uri(baseUri, "/api/generate");
         var inputBytes = Encoding.UTF8.GetByteCount(subtitleText);
-        int? fullPromptTokens = null;
-        if (inputBytes > maxInputBytes && inputBytes <= configuredInputBytes)
-        {
-            fullPromptTokens = await TryCountPromptTokensAsync(
-                endpointUri, SummaryPromptBuilder.Build(subtitleText.Trim()), options, timeout, cancellationToken);
-        }
-
-        var useFullTranscript = fullPromptTokens <= maxPromptBytes;
-        var transcriptChunks = useFullTranscript
-            ? [subtitleText.Trim()]
-            : SummaryInputLimiter.SplitUtf8(subtitleText, maxInputBytes);
+        var tokenCountingAvailable = CanCountPromptTokens(options.Model);
+        var budget = new PromptBudget(
+            (int)maxPromptBytes, maxInputBytes, configuredInputBytes,
+            tokenCountingAvailable ? CountTokensAsync : null);
+        var transcriptChunks = await PlanTextPartsAsync(
+            subtitleText, SummaryPromptBuilder.Build, budget, maxInputBytes, cancellationToken,
+            SummaryPromptBuilder.BuildFragmentSummary);
         var wasChunked = transcriptChunks.Count > 1;
 
         await _traceLogger.InfoAsync(
@@ -110,7 +106,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 options.MaxOutputTokens,
                 inputBytes,
                 maxInputBytes,
-                fullPromptTokens,
+                fullPromptTokens = wasChunked ? null : transcriptChunks[0].PromptTokens,
                 chunkCount = transcriptChunks.Count,
                 wasChunked
             },
@@ -125,10 +121,9 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 timeout,
                 retryCount,
                 retryBaseDelayMs,
-                maxInputBytes,
+                budget,
                 traceId,
-                cancellationToken,
-                useFullTranscript ? fullPromptTokens : null);
+                cancellationToken);
 
             await _traceLogger.InfoAsync(
                 component: Component,
@@ -167,19 +162,30 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 cancellationToken: cancellationToken);
             throw;
         }
+
+        async Task<int?> CountTokensAsync(string prompt, CancellationToken token)
+        {
+            if (!tokenCountingAvailable)
+            {
+                return null;
+            }
+
+            var count = await TryCountPromptTokensAsync(endpointUri, prompt, options, timeout, token);
+            tokenCountingAvailable = count is not null;
+            return count;
+        }
     }
 
     private async Task<string> SummarizeTranscriptAsync(
-        IReadOnlyList<string> transcriptChunks,
+        IReadOnlyList<TextPart> transcriptChunks,
         Uri endpointUri,
         OllamaOptions options,
         TimeSpan timeout,
         int retryCount,
         int retryBaseDelayMs,
-        int maxInputBytes,
+        PromptBudget budget,
         string traceId,
-        CancellationToken cancellationToken,
-        int? verifiedPromptTokens)
+        CancellationToken cancellationToken)
     {
         if (transcriptChunks.Count == 0)
         {
@@ -192,7 +198,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         for (var index = 0; index < transcriptChunks.Count; index++)
         {
             var transcriptChunk = transcriptChunks[index];
-            var prompt = SummaryPromptBuilder.BuildChunkSummary(transcriptChunk, index + 1, transcriptChunks.Count);
+            var prompt = transcriptChunk.CheckedPrompt
+                ?? SummaryPromptBuilder.BuildChunkSummary(transcriptChunk.Text, index + 1, transcriptChunks.Count);
             var chunkSummary = await GenerateWithRetriesAsync(
                 endpointUri,
                 prompt,
@@ -204,10 +211,10 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 stage: "transcript_chunk",
                 stageIndex: index + 1,
                 stageCount: transcriptChunks.Count,
-                inputBytes: Encoding.UTF8.GetByteCount(transcriptChunk),
+                inputBytes: Encoding.UTF8.GetByteCount(transcriptChunk.Text),
                 mergeRound: null,
                 cancellationToken,
-                verifiedPromptTokens);
+                transcriptChunk.PromptTokens);
             partialSummaries.Add(chunkSummary);
         }
 
@@ -218,7 +225,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
             timeout,
             retryCount,
             retryBaseDelayMs,
-            maxInputBytes,
+            budget,
             traceId,
             cancellationToken);
     }
@@ -230,7 +237,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         TimeSpan timeout,
         int retryCount,
         int retryBaseDelayMs,
-        int maxInputBytes,
+        PromptBudget budget,
         string traceId,
         CancellationToken cancellationToken)
     {
@@ -248,9 +255,9 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         while (current.Count > 1)
         {
             mergeRound++;
-            var batches = BuildMergeBatches(current, maxInputBytes);
+            var batches = await PlanMergeBatchesAsync(current, budget, cancellationToken);
             if (batches.Count == current.Count
-                || batches.Any(batch => batch.Count == 1 && EstimateMergeItemBytes(batch[0]) > maxInputBytes))
+                || batches.Any(batch => !batch.Fits))
             {
                 stalledMergeRounds++;
                 if (stalledMergeRounds > 2)
@@ -267,7 +274,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     timeout,
                     retryCount,
                     retryBaseDelayMs,
-                    maxInputBytes,
+                    budget,
                     traceId,
                     mergeRound,
                     cancellationToken);
@@ -279,11 +286,16 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
             for (var index = 0; index < batches.Count; index++)
             {
                 var batch = batches[index];
-                var mergeInput = SummaryPromptBuilder.BuildMergeInput(batch);
-                var prompt = SummaryPromptBuilder.BuildMergePrompt(batch);
+                if (batch.Summaries.Count == 1)
+                {
+                    merged.Add(batch.Summaries[0]);
+                    continue;
+                }
+
+                var mergeInput = SummaryPromptBuilder.BuildMergeInput(batch.Summaries);
                 var mergedSummary = await GenerateWithRetriesAsync(
                     endpointUri,
-                    prompt,
+                    SummaryPromptBuilder.BuildMergePrompt(batch.Summaries),
                     options,
                     timeout,
                     retryCount,
@@ -294,7 +306,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     stageCount: batches.Count,
                     inputBytes: Encoding.UTF8.GetByteCount(mergeInput),
                     mergeRound,
-                    cancellationToken);
+                    cancellationToken,
+                    batch.PromptTokens);
                 merged.Add(mergedSummary);
             }
 
@@ -311,23 +324,24 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         TimeSpan timeout,
         int retryCount,
         int retryBaseDelayMs,
-        int maxInputBytes,
+        PromptBudget budget,
         string traceId,
         int mergeRound,
         CancellationToken cancellationToken)
     {
-        var targetBytes = Math.Max(4, maxInputBytes / 2);
+        var targetBytes = Math.Max(4, budget.FallbackInputBytes / 2);
         var condensed = new List<string>(summaries.Count);
 
         for (var index = 0; index < summaries.Count; index++)
         {
-            var parts = SummaryInputLimiter.SplitUtf8(summaries[index], targetBytes);
+            var parts = await PlanTextPartsAsync(
+                summaries[index], SummaryPromptBuilder.BuildCondensePrompt, budget, targetBytes, cancellationToken);
             var condensedParts = new List<string>(parts.Count);
             foreach (var part in parts)
             {
                 condensedParts.Add(await GenerateWithRetriesAsync(
                     endpointUri,
-                    SummaryPromptBuilder.BuildCondensePrompt(part),
+                    part.CheckedPrompt ?? SummaryPromptBuilder.BuildCondensePrompt(part.Text),
                     options,
                     timeout,
                     retryCount,
@@ -336,9 +350,10 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     stage: "condense_summary",
                     stageIndex: index + 1,
                     stageCount: summaries.Count,
-                    inputBytes: Encoding.UTF8.GetByteCount(part),
+                    inputBytes: Encoding.UTF8.GetByteCount(part.Text),
                     mergeRound,
-                    cancellationToken));
+                    cancellationToken,
+                    part.PromptTokens));
             }
 
             condensed.Add(string.Join("\n\n", condensedParts));
@@ -373,6 +388,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 stageIndex,
                 stageCount,
                 inputBytes,
+                verifiedPromptTokens,
                 mergeRound
             },
             cancellationToken: cancellationToken);
@@ -472,7 +488,123 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
             "Ollama summary generation failed after retries.");
     }
 
-    private static List<List<string>> BuildMergeBatches(IReadOnlyList<string> partialSummaries, int maxInputBytes)
+    private static async Task<List<TextPart>> PlanTextPartsAsync(
+        string text,
+        Func<string, string> buildPrompt,
+        PromptBudget budget,
+        int fallbackBytes,
+        CancellationToken cancellationToken,
+        Func<string, string>? buildFragmentPrompt = null)
+    {
+        var pending = new Stack<string>();
+        pending.Push(text.Trim());
+        var parts = new List<TextPart>();
+        var countTokens = budget.CountTokens;
+        while (pending.TryPop(out var candidate))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var bytes = Encoding.UTF8.GetByteCount(candidate);
+            if (bytes <= fallbackBytes)
+            {
+                parts.Add(new TextPart(candidate));
+                continue;
+            }
+
+            if (countTokens is null)
+            {
+                parts.AddRange(SummaryInputLimiter.SplitUtf8(candidate, fallbackBytes).Select(part => new TextPart(part)));
+                continue;
+            }
+
+            if (bytes <= budget.MaxPartBytes)
+            {
+                var prompt = (parts.Count > 0 || pending.Count > 0)
+                    ? (buildFragmentPrompt ?? buildPrompt)(candidate)
+                    : buildPrompt(candidate);
+                var tokenCount = await countTokens(prompt, cancellationToken);
+                if (tokenCount is null)
+                {
+                    countTokens = null;
+                    pending.Push(candidate);
+                    continue;
+                }
+
+                if (BufferedPromptTokens(tokenCount.Value) <= budget.MaxPromptBytes)
+                {
+                    parts.Add(new TextPart(candidate, prompt, tokenCount));
+                    continue;
+                }
+            }
+
+            var boundary = SummaryInputLimiter.FindMidpointBoundary(candidate);
+            pending.Push(candidate[boundary..].Trim());
+            pending.Push(candidate[..boundary].Trim());
+        }
+
+        return parts;
+    }
+
+    private static async Task<List<MergeBatch>> PlanMergeBatchesAsync(
+        IReadOnlyList<string> summaries,
+        PromptBudget budget,
+        CancellationToken cancellationToken)
+    {
+        if (budget.CountTokens is null)
+        {
+            return BuildByteLimitedMergeBatches(summaries, budget.FallbackInputBytes)
+                .Select(batch => new MergeBatch(batch, batch.Count > 1
+                    || EstimateMergeItemBytes(batch[0]) <= budget.FallbackInputBytes))
+                .ToList();
+        }
+
+        var all = await CheckBatchAsync(summaries);
+        if (all.Fits)
+        {
+            return [all];
+        }
+
+        var batches = new List<MergeBatch>();
+        MergeBatch? previous = null;
+        foreach (var summary in summaries)
+        {
+            var candidate = previous is null
+                ? await CheckBatchAsync([summary])
+                : await CheckBatchAsync([.. previous.Summaries, summary]);
+            if (previous is not null && !candidate.Fits)
+            {
+                batches.Add(previous);
+                candidate = await CheckBatchAsync([summary]);
+            }
+
+            previous = candidate;
+        }
+
+        if (previous is not null)
+        {
+            batches.Add(previous);
+        }
+
+        return batches;
+
+        async Task<MergeBatch> CheckBatchAsync(IReadOnlyList<string> batch)
+        {
+            var inputBytes = batch.Sum(item => (long)EstimateMergeItemBytes(item));
+            if (inputBytes <= budget.FallbackInputBytes)
+            {
+                return new MergeBatch(batch, true);
+            }
+
+            if (inputBytes > budget.MaxPartBytes)
+            {
+                return new MergeBatch(batch, false);
+            }
+
+            var tokenCount = await budget.CountTokens(SummaryPromptBuilder.BuildMergePrompt(batch), cancellationToken);
+            return new MergeBatch(batch, tokenCount is int count && BufferedPromptTokens(count) <= budget.MaxPromptBytes, tokenCount);
+        }
+    }
+
+    private static List<List<string>> BuildByteLimitedMergeBatches(IReadOnlyList<string> partialSummaries, int maxInputBytes)
     {
         var batches = new List<List<string>>();
         var currentBatch = new List<string>();
@@ -519,7 +651,9 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         CancellationToken cancellationToken,
         int? verifiedPromptTokens)
     {
-        var promptBudget = verifiedPromptTokens ?? Encoding.UTF8.GetByteCount(prompt);
+        var promptBudget = verifiedPromptTokens is int count
+            ? BufferedPromptTokens(count)
+            : Encoding.UTF8.GetByteCount(prompt);
         if (promptBudget + (long)options.MaxOutputTokens + TemplateTokenReserve > options.ContextTokens)
         {
             throw new AiSummaryProviderException(AiSummaryErrorCode.ProviderFailed, "Ollama prompt exceeds the context budget.");
@@ -584,15 +718,6 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var model = options.Model;
-        if (_processRunner is null
-            || !(model.Equals("qwen3.8", StringComparison.OrdinalIgnoreCase)
-                || model.StartsWith("qwen3.8:", StringComparison.OrdinalIgnoreCase)
-                || model.StartsWith("qwen3.8-27b-", StringComparison.OrdinalIgnoreCase)))
-        {
-            return null;
-        }
-
         using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var probeTimeout = TimeSpan.FromSeconds(Math.Min(timeout.TotalSeconds, 15));
         probeCts.CancelAfter(probeTimeout);
@@ -622,7 +747,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 ?? Path.Combine(AppContext.BaseDirectory, "Tools", "qwen3.8-tokenizer.json");
             var scriptPath = Path.Combine(AppContext.BaseDirectory, "Tools", "count_tokens.py");
             var python = OperatingSystem.IsWindows() ? "python" : "python3";
-            var result = await _processRunner.RunAsync(
+            var result = await _processRunner!.RunAsync(
                 python,
                 ["-X", "utf8", scriptPath, tokenizerPath],
                 probeTimeout,
@@ -641,6 +766,14 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
             return null;
         }
     }
+
+    private bool CanCountPromptTokens(string model) => _processRunner is not null
+        && (model.Equals("qwen3.8", StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith("qwen3.8:", StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith("qwen3.8-27b-", StringComparison.OrdinalIgnoreCase));
+
+    // The local Qwen tokenizer has undercounted real prompts versus Ollama.
+    private static long BufferedPromptTokens(int tokenCount) => tokenCount + (tokenCount + 9L) / 10 + 512;
 
     private static OllamaGenerateRequest CreateGenerateRequest(string prompt, OllamaOptions options, bool renderOnly = false)
     {
@@ -728,4 +861,12 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         double Temperature,
         [property: JsonPropertyName("num_ctx")] int ContextTokens,
         [property: JsonPropertyName("num_predict")] int MaxOutputTokens);
+
+    private sealed record PromptBudget(
+        int MaxPromptBytes, int FallbackInputBytes, int MaxPartBytes,
+        Func<string, CancellationToken, Task<int?>>? CountTokens);
+
+    private sealed record TextPart(string Text, string? CheckedPrompt = null, int? PromptTokens = null);
+
+    private sealed record MergeBatch(IReadOnlyList<string> Summaries, bool Fits, int? PromptTokens = null);
 }
