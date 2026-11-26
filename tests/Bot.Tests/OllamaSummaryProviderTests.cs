@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Bot.Logging;
+using Bot.Subtitles;
 using Bot.Summary;
 using Microsoft.Extensions.Options;
 
@@ -145,7 +146,7 @@ public sealed class OllamaSummaryProviderTests
                 responseIndex++;
                 var responseText = responseIndex switch
                 {
-                    1 => "s1",
+                    1 => "private reasoning</think> s1",
                     2 => "s2",
                     3 => "final merged summary",
                     _ => throw new InvalidOperationException($"Unexpected request #{responseIndex}.")
@@ -174,6 +175,57 @@ public sealed class OllamaSummaryProviderTests
         Assert.Contains(secondChunk, prompts[1], StringComparison.Ordinal);
         Assert.Contains("s1", prompts[2], StringComparison.Ordinal);
         Assert.Contains("s2", prompts[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("private reasoning", prompts[2], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(14_000, 1)]
+    [InlineData(48_000, 5)]
+    public async Task GenerateSummaryAsync_UsesOneGenerationOnlyWhenRenderedPromptFits(int promptTokens, int expectedGenerations)
+    {
+        var transcript = new string('界', 36_000);
+        var prompts = new List<string>();
+        var renderRequests = 0;
+        var tokenizer = new TestTokenizer(promptTokens);
+        var provider = CreateProvider(
+            new DelegateHttpMessageHandler(async (request, _) =>
+            {
+                using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+                var body = document.RootElement;
+                var prompt = body.GetProperty("prompt").GetString()!;
+                if (body.TryGetProperty("_debug_render_only", out var renderOnly) && renderOnly.GetBoolean())
+                {
+                    renderRequests++;
+                    Assert.Contains(transcript, prompt, StringComparison.Ordinal);
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"_debug_info":{"rendered_template":"Qwen rendered prompt"}}""")
+                    };
+                }
+
+                prompts.Add(prompt);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"response":"reasoning</think> final summary","done_reason":"stop"}""")
+                };
+            }),
+            new OllamaOptions
+            {
+                Model = "qwen3.8-27b-iq2-s-text:32k",
+                ContextTokens = 49_152,
+                MaxOutputTokens = 16_384,
+                RetryCount = 0
+            },
+            processRunner: tokenizer);
+
+        var result = await provider.GenerateSummaryAsync(transcript, "zh", "trace-budget", CancellationToken.None);
+
+        Assert.Equal(1, renderRequests);
+        Assert.Equal("Qwen rendered prompt", tokenizer.Input);
+        Assert.Equal(expectedGenerations, prompts.Count);
+        Assert.Equal(transcript.Length, prompts.Sum(prompt => prompt.Count(character => character == '界')));
+        Assert.All(prompts, prompt => Assert.DoesNotContain("reasoning</think>", prompt, StringComparison.Ordinal));
+        Assert.Equal("final summary", result.SummaryText);
     }
 
     [Theory]
@@ -285,14 +337,34 @@ public sealed class OllamaSummaryProviderTests
         Assert.Equal(doneReason, details.GetProperty("doneReason").GetString());
     }
 
-    private static OllamaSummaryProvider CreateProvider(HttpMessageHandler handler, OllamaOptions options, TestTraceLogger? logger = null)
+    private static OllamaSummaryProvider CreateProvider(
+        HttpMessageHandler handler,
+        OllamaOptions options,
+        TestTraceLogger? logger = null,
+        IExternalProcessRunner? processRunner = null)
     {
         var client = new HttpClient(handler)
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
         var factory = new TestHttpClientFactory(client);
-        return new OllamaSummaryProvider(factory, Options.Create(options), logger ?? new TestTraceLogger());
+        return new OllamaSummaryProvider(factory, Options.Create(options), logger ?? new TestTraceLogger(), processRunner);
+    }
+
+    private sealed class TestTokenizer(int count) : IExternalProcessRunner
+    {
+        public string? Input { get; private set; }
+
+        public Task<ProcessExecutionResult> RunAsync(
+            string fileName,
+            IReadOnlyList<string> arguments,
+            TimeSpan timeout,
+            CancellationToken cancellationToken,
+            string? standardInput = null)
+        {
+            Input = standardInput;
+            return Task.FromResult(new ProcessExecutionResult(0, count.ToString(), string.Empty, false));
+        }
     }
 
     private sealed class DelegateHttpMessageHandler : HttpMessageHandler

@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Bot.Summary;
 using Microsoft.Extensions.Options;
 
@@ -9,7 +8,6 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
     private const int MaxMessageLength = 3500;
     private const string EmptySummary = "Саммари пустое.";
     private const string ContinuationHeaderTemplate = "*Продолжение саммари 999/999*\nRequestId: `00000000-0000-0000-0000-000000000000`\n\n";
-    private static readonly Regex ThinkingEndMarker = new("</think>|<think/>");
 
     private readonly ITelegramMarkdownFormatter _formatter;
     private readonly IOptions<OllamaOptions> _ollamaOptions;
@@ -28,10 +26,9 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
         CancellationToken cancellationToken)
     {
         var normalizedSummary = summaryText?.Trim() ?? string.Empty;
-        if (_ollamaOptions.Value.StripThinkingFromTelegram
-            && ThinkingEndMarker.Match(normalizedSummary) is { Success: true } marker)
+        if (_ollamaOptions.Value.StripThinkingFromTelegram)
         {
-            normalizedSummary = normalizedSummary[(marker.Index + marker.Length)..].TrimStart();
+            normalizedSummary = SummaryThinking.Strip(normalizedSummary);
         }
 
         if (normalizedSummary.Length == 0)

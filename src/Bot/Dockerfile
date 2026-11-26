@@ -21,4 +21,8 @@ RUN apt-get update \
     && yt-dlp --version \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/publish .
+RUN python3 -m pip install --no-cache-dir --break-system-packages tokenizers==0.22.2 \
+    && curl -fsSL --retry 3 "https://huggingface.co/Qwen/Qwen3.8-27B/resolve/37561816e66b5b9153b1b64c10968c18c1e6f4a0/tokenizer.json" \
+       -o /app/Tools/qwen3.8-tokenizer.json \
+    && echo "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3  /app/Tools/qwen3.8-tokenizer.json" | sha256sum -c -
 ENTRYPOINT ["dotnet", "Bot.dll"]

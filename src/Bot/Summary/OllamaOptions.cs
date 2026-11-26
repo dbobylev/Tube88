@@ -11,6 +11,7 @@ public sealed class OllamaOptions
     public int MaxInputBytes { get; set; } = 262_144;
     public int ContextTokens { get; set; } = 32_768;
     public int MaxOutputTokens { get; set; } = 6_144;
+    public string? QwenTokenizerPath { get; set; }
     public int RetryCount { get; set; } = 2;
     public int RetryBaseDelayMs { get; set; } = 500;
 }

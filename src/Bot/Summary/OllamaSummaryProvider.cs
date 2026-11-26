@@ -1,8 +1,10 @@
+using System.ComponentModel;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Bot.Logging;
+using Bot.Subtitles;
 using Microsoft.Extensions.Options;
 
 namespace Bot.Summary;
@@ -27,15 +29,18 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IOptions<OllamaOptions> _options;
     private readonly ITraceLogger _traceLogger;
+    private readonly IExternalProcessRunner? _processRunner;
 
     public OllamaSummaryProvider(
         IHttpClientFactory httpClientFactory,
         IOptions<OllamaOptions> options,
-        ITraceLogger traceLogger)
+        ITraceLogger traceLogger,
+        IExternalProcessRunner? processRunner = null)
     {
         _httpClientFactory = httpClientFactory;
         _options = options;
         _traceLogger = traceLogger;
+        _processRunner = processRunner;
     }
 
     public async Task<SummaryResult> GenerateSummaryAsync(
@@ -78,7 +83,17 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
         var endpointUri = new Uri(baseUri, "/api/generate");
         var inputBytes = Encoding.UTF8.GetByteCount(subtitleText);
-        var transcriptChunks = SummaryInputLimiter.SplitUtf8(subtitleText, maxInputBytes);
+        int? fullPromptTokens = null;
+        if (inputBytes > maxInputBytes && inputBytes <= configuredInputBytes)
+        {
+            fullPromptTokens = await TryCountPromptTokensAsync(
+                endpointUri, SummaryPromptBuilder.Build(subtitleText.Trim()), options, timeout, cancellationToken);
+        }
+
+        var useFullTranscript = fullPromptTokens <= maxPromptBytes;
+        var transcriptChunks = useFullTranscript
+            ? [subtitleText.Trim()]
+            : SummaryInputLimiter.SplitUtf8(subtitleText, maxInputBytes);
         var wasChunked = transcriptChunks.Count > 1;
 
         await _traceLogger.InfoAsync(
@@ -95,6 +110,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 options.MaxOutputTokens,
                 inputBytes,
                 maxInputBytes,
+                fullPromptTokens,
                 chunkCount = transcriptChunks.Count,
                 wasChunked
             },
@@ -111,7 +127,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 retryBaseDelayMs,
                 maxInputBytes,
                 traceId,
-                cancellationToken);
+                cancellationToken,
+                useFullTranscript ? fullPromptTokens : null);
 
             await _traceLogger.InfoAsync(
                 component: Component,
@@ -161,7 +178,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         int retryBaseDelayMs,
         int maxInputBytes,
         string traceId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? verifiedPromptTokens)
     {
         if (transcriptChunks.Count == 0)
         {
@@ -188,7 +206,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 stageCount: transcriptChunks.Count,
                 inputBytes: Encoding.UTF8.GetByteCount(transcriptChunk),
                 mergeRound: null,
-                cancellationToken);
+                cancellationToken,
+                verifiedPromptTokens);
             partialSummaries.Add(chunkSummary);
         }
 
@@ -341,7 +360,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         int stageCount,
         int inputBytes,
         int? mergeRound,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? verifiedPromptTokens = null)
     {
         await _traceLogger.InfoAsync(
             component: Component,
@@ -368,7 +388,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     prompt,
                     options,
                     timeout,
-                    cancellationToken);
+                    cancellationToken,
+                    verifiedPromptTokens);
 
                 var payload = response.RootElement;
                 var promptTokens = ReadMetric(payload, "prompt_eval_count");
@@ -495,9 +516,11 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         string prompt,
         OllamaOptions options,
         TimeSpan timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? verifiedPromptTokens)
     {
-        if (Encoding.UTF8.GetByteCount(prompt) + (long)options.MaxOutputTokens + TemplateTokenReserve > options.ContextTokens)
+        var promptBudget = verifiedPromptTokens ?? Encoding.UTF8.GetByteCount(prompt);
+        if (promptBudget + (long)options.MaxOutputTokens + TemplateTokenReserve > options.ContextTokens)
         {
             throw new AiSummaryProviderException(AiSummaryErrorCode.ProviderFailed, "Ollama prompt exceeds the context budget.");
         }
@@ -506,14 +529,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         using var request = new HttpRequestMessage(HttpMethod.Post, endpointUri)
         {
             Content = JsonContent.Create(
-                new OllamaGenerateRequest(
-                    Model: options.Model,
-                    Prompt: prompt,
-                    Stream: false,
-                    Truncate: false,
-                    Shift: false,
-                    Think: string.IsNullOrWhiteSpace(options.ThinkingLevel) ? null : options.ThinkingLevel.Trim(),
-                    Options: new OllamaGenerateOptions(options.Temperature, options.ContextTokens, options.MaxOutputTokens)),
+                CreateGenerateRequest(prompt, options),
                 options: JsonOptions)
         };
 
@@ -559,6 +575,84 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
             return ParseGenerateResponse(content);
         }
+    }
+
+    private async Task<int?> TryCountPromptTokensAsync(
+        Uri endpointUri,
+        string prompt,
+        OllamaOptions options,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var model = options.Model;
+        if (_processRunner is null
+            || !(model.Equals("qwen3.8", StringComparison.OrdinalIgnoreCase)
+                || model.StartsWith("qwen3.8:", StringComparison.OrdinalIgnoreCase)
+                || model.StartsWith("qwen3.8-27b-", StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var probeTimeout = TimeSpan.FromSeconds(Math.Min(timeout.TotalSeconds, 15));
+        probeCts.CancelAfter(probeTimeout);
+        try
+        {
+            var client = _httpClientFactory.CreateClient(HttpClientName);
+            var probe = CreateGenerateRequest(prompt, options, renderOnly: true);
+            using var response = await client.PostAsJsonAsync(endpointUri, probe, JsonOptions, probeCts.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(probeCts.Token);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: probeCts.Token);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("_debug_info", out var debug)
+                || debug.ValueKind != JsonValueKind.Object
+                || !debug.TryGetProperty("rendered_template", out var rendered)
+                || rendered.ValueKind != JsonValueKind.String
+                || string.IsNullOrEmpty(rendered.GetString()))
+            {
+                return null;
+            }
+
+            var tokenizerPath = options.QwenTokenizerPath
+                ?? Path.Combine(AppContext.BaseDirectory, "Tools", "qwen3.8-tokenizer.json");
+            var scriptPath = Path.Combine(AppContext.BaseDirectory, "Tools", "count_tokens.py");
+            var python = OperatingSystem.IsWindows() ? "python" : "python3";
+            var result = await _processRunner.RunAsync(
+                python,
+                ["-X", "utf8", scriptPath, tokenizerPath],
+                probeTimeout,
+                probeCts.Token,
+                rendered.GetString());
+            return !result.TimedOut && result.ExitCode == 0 && int.TryParse(result.StandardOutput, out var count) && count > 0
+                ? count
+                : null;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private static OllamaGenerateRequest CreateGenerateRequest(string prompt, OllamaOptions options, bool renderOnly = false)
+    {
+        return new OllamaGenerateRequest(
+            Model: options.Model,
+            Prompt: prompt,
+            Stream: false,
+            Truncate: false,
+            Shift: false,
+            Think: string.IsNullOrWhiteSpace(options.ThinkingLevel) ? null : options.ThinkingLevel.Trim(),
+            Options: new OllamaGenerateOptions(options.Temperature, options.ContextTokens, renderOnly ? 1 : options.MaxOutputTokens),
+            RenderOnly: renderOnly);
     }
 
     private static JsonDocument ParseGenerateResponse(string responseJson)
@@ -613,8 +707,10 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
             return "Ollama response does not contain a valid 'response' field.";
         }
 
-        summaryText = responseElement.GetString()!.Trim();
-        return summaryText.Length == 0 ? "Ollama response field 'response' is empty." : null;
+        summaryText = SummaryThinking.Strip(responseElement.GetString()!.Trim());
+        return summaryText.Length == 0 || summaryText.StartsWith("<think>", StringComparison.Ordinal)
+            ? "Ollama response has no completed summary."
+            : null;
     }
 
     private sealed record OllamaGenerateRequest(
@@ -624,7 +720,9 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         bool Truncate,
         bool Shift,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Think,
-        OllamaGenerateOptions Options);
+        OllamaGenerateOptions Options,
+        [property: JsonPropertyName("_debug_render_only"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        bool RenderOnly);
 
     private sealed record OllamaGenerateOptions(
         double Temperature,

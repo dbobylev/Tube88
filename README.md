@@ -88,7 +88,8 @@ _далее описание от ИИ..._
 - `Ollama__Model` (optional, default: `llama3.1:8b`)
 - `Ollama__TimeoutSeconds` (optional, default: `120`)
 - `Ollama__Temperature` (optional, default: `0.2`)
-- `Ollama__MaxInputBytes` (optional, default `262144`). Tube88 caps this per-part limit against the context budget using the UTF-8 size of the full prompt as a conservative bound for Qwen.
+- `Ollama__MaxInputBytes` (optional, default `262144`). Maximum transcript size eligible for a single request. For Qwen3.8, Tube88 can count tokens in the rendered prompt before deciding whether to split. Other models and unavailable tokenizers use conservative UTF-8 budgeting.
+- `Ollama__QwenTokenizerPath` (optional). Path to the Qwen3.8 tokenizer JSON when running outside the container. Install Python `tokenizers` for local token counting. The bot image includes both.
 - `Ollama__ContextTokens` (optional, default `32768`). Context window sent with each Ollama request.
 - `Ollama__MaxOutputTokens` (optional, default `6144`). Space reserved for generated tokens, including thinking tokens when enabled.
 - `Ollama__RetryCount` (optional, default: `2`)
