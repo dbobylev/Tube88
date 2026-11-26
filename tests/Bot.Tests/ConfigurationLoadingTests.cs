@@ -72,6 +72,7 @@ public sealed class ConfigurationLoadingTests
             TelegramFormatting__PythonBinaryPath=python
             TelegramFormatting__ScriptPath=Tools/custom_formatter.py
             TelegramFormatting__TimeoutSeconds=42
+            TelegramFormatting__SummaryDeliveryMode=Rich
             """);
 
         var configuration = new ConfigurationBuilder()
@@ -80,6 +81,7 @@ public sealed class ConfigurationLoadingTests
 
         var options = new TelegramFormattingOptions();
         configuration.GetSection("TelegramFormatting").Bind(options);
+        Assert.Equal(SummaryDeliveryMode.Rich, options.SummaryDeliveryMode);
 
         Assert.Equal("python", options.PythonBinaryPath);
         Assert.Equal("Tools/custom_formatter.py", options.ScriptPath);

@@ -1,4 +1,6 @@
+using System.Net.Http.Json;
 using Telegram.Bot;
+using Telegram.Bot.Requests;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
@@ -28,6 +30,12 @@ public sealed class TelegramBotSdkClient : ITelegramSdkClient
 
     public async Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
     {
+        if (message.IsRich)
+        {
+            await _client.SendRequest(new SendRichMessageRequest(chatId, message.Text), cancellationToken);
+            return;
+        }
+
         if (message.ParseMode == ParseMode.None)
         {
             await _client.SendMessage(
@@ -43,5 +51,14 @@ public sealed class TelegramBotSdkClient : ITelegramSdkClient
             message.Text,
             parseMode: message.ParseMode,
             cancellationToken: cancellationToken);
+    }
+
+    private sealed class SendRichMessageRequest(long chatId, string markdown) : RequestBase<Message>("sendRichMessage")
+    {
+        public override HttpContent ToHttpContent() => JsonContent.Create(new
+        {
+            chat_id = chatId,
+            rich_message = new { markdown }
+        });
     }
 }

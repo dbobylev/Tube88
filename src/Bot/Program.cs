@@ -38,7 +38,9 @@ builder.Services
     .Bind(builder.Configuration.GetSection("Worker"));
 builder.Services
     .AddOptions<TelegramFormattingOptions>()
-    .Bind(builder.Configuration.GetSection("TelegramFormatting"));
+    .Bind(builder.Configuration.GetSection("TelegramFormatting"))
+    .Validate(options => Enum.IsDefined(options.SummaryDeliveryMode), "SummaryDeliveryMode must be Legacy or Rich.")
+    .ValidateOnStart();
 builder.Services.AddSingleton<ISystemClock, SystemClock>();
 builder.Services.AddSingleton<IRequestRepository, PostgresRequestRepository>();
 builder.Services.AddSingleton<ITraceLogger, TraceLogger>();

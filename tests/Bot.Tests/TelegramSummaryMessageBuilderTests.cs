@@ -1,3 +1,4 @@
+using System.Text;
 using Bot.Summary;
 using Bot.Telegram;
 using Microsoft.Extensions.Options;
@@ -7,6 +8,26 @@ namespace Bot.Tests;
 
 public sealed class TelegramSummaryMessageBuilderTests
 {
+    [Fact]
+    public void TryBuildRichMessage_CountsUnicodeAndHeader_WithoutLegacyFormatting()
+    {
+        var formatter = new TestFormatter(["legacy"]);
+        var builder = new TelegramSummaryMessageBuilder(
+            formatter, Options.Create(new OllamaOptions { StripThinkingFromTelegram = true }));
+        var requestId = Guid.Empty;
+        var minimal = builder.TryBuildRichMessage(requestId, "x")!;
+        var headerLength = minimal.Text.EnumerateRunes().Count() - 1;
+        var maximum = string.Concat(Enumerable.Repeat("🙂", 32_768 - headerLength));
+
+        var example = builder.TryBuildRichMessage(requestId, "private reasoning</think>" + new string('я', 31_227));
+        Assert.NotNull(example);
+        Assert.True(example.IsRich);
+        Assert.DoesNotContain("private reasoning", example.Text, StringComparison.Ordinal);
+        Assert.NotNull(builder.TryBuildRichMessage(requestId, maximum));
+        Assert.Null(builder.TryBuildRichMessage(requestId, maximum + "🙂"));
+        Assert.Empty(formatter.MaxUtf16Lengths);
+    }
+
     [Fact]
     public async Task BuildMessagesAsync_UsesFormatterOutput_AndBuildsHeaders()
     {

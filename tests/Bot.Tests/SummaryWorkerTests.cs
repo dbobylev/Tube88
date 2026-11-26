@@ -7,12 +7,64 @@ using Bot.Worker;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types.Enums;
 
 namespace Bot.Tests;
 
 public sealed class SummaryWorkerTests
 {
+    [Theory]
+    [InlineData(true, 0, "Completed", 0)]
+    [InlineData(false, 0, "Completed", 1)]
+    [InlineData(true, 400, "Completed", 1)]
+    [InlineData(true, 404, "Completed", 1)]
+    [InlineData(true, 429, "Failed", 0)]
+    [InlineData(true, -1, "Failed", 0)]
+    public async Task Worker_FallsBackOnlyForDefinitiveRichRejection(
+        bool canBuildRich, int errorCode, string status, int expectedLegacyMessages)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await EnsureCreatedAsync(options);
+        var clock = new FakeClock(new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc));
+        var repository = new PostgresRequestRepository(new TestDbContextFactory(options), clock);
+        var request = await repository.CreatePendingRequestAsync(
+            1001, 2001, "https://youtu.be/dQw4w9WgXcQ", "dQw4w9WgXcQ", "trace-rich", CancellationToken.None);
+        Exception? error = errorCode switch
+        {
+            0 => null,
+            -1 => new TimeoutException(),
+            400 => new ApiRequestException("Bad Request: invalid Rich Message markdown", errorCode),
+            404 => new ApiRequestException("Not Found", errorCode),
+            _ => new ApiRequestException("Too Many Requests", errorCode)
+        };
+        var notifier = new TestNotifier(richException: error);
+        var builder = new TestMessageBuilder { CanBuildRich = canBuildRich };
+        var workerOptions = CreateWorkerOptions();
+        workerOptions.MaxRetryCount = 0;
+        using var worker = new SummaryWorker(repository,
+            new TestSubtitleProvider(new SubtitleResult("subtitle", "en", "auto", "<xml/>")),
+            new TestAiSummaryProvider(new SummaryResult("summary", "llama3", "ollama", "v1")),
+            notifier, builder, new TestTraceLogger(), clock, Options.Create(workerOptions),
+            Options.Create(new TelegramFormattingOptions { SummaryDeliveryMode = SummaryDeliveryMode.Rich }));
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitForStatusAsync(options, request.RequestId, status);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(canBuildRich ? 1 : 0, notifier.Attempts.Count(message => message.IsRich));
+        Assert.Equal(expectedLegacyMessages, notifier.Messages.Count(entry => entry.Message.ParseMode == ParseMode.MarkdownV2));
+        Assert.Equal(expectedLegacyMessages, builder.Calls.Count);
+    }
+
     [Fact]
     public async Task Worker_CompletesPendingRequest_AndPersistsContentAndEvents()
     {
@@ -699,6 +751,10 @@ public sealed class SummaryWorkerTests
         }
 
         public List<MessageBuildCall> Calls { get; } = [];
+        public bool CanBuildRich { get; init; }
+
+        public TelegramOutgoingMessage? TryBuildRichMessage(Guid requestId, string summaryText)
+            => CanBuildRich ? TelegramOutgoingMessage.RichMarkdown(summaryText) : null;
 
         public Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(
             Guid requestId,
@@ -723,16 +779,25 @@ public sealed class SummaryWorkerTests
     private sealed class TestNotifier : ITelegramNotifier
     {
         private readonly Exception? _exception;
+        private readonly Exception? _richException;
 
-        public TestNotifier(Exception? exception = null)
+        public TestNotifier(Exception? exception = null, Exception? richException = null)
         {
             _exception = exception;
+            _richException = richException;
         }
 
+        public List<TelegramOutgoingMessage> Attempts { get; } = [];
         public List<(long ChatId, TelegramOutgoingMessage Message)> Messages { get; } = [];
 
         public Task SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
         {
+            Attempts.Add(message);
+            if (message.IsRich && _richException is not null)
+            {
+                return Task.FromException(_richException);
+            }
+
             if (_exception is not null)
             {
                 return Task.FromException(_exception);
