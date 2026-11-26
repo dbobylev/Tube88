@@ -22,6 +22,9 @@ public sealed class TelegramSummaryMessageBuilderTests
         var example = builder.TryBuildRichMessage(requestId, "private reasoning</think>" + new string('я', 31_227));
         Assert.NotNull(example);
         Assert.True(example.IsRich);
+        Assert.StartsWith("<details><summary>Саммари готово · раскрыть</summary>", example.Text, StringComparison.Ordinal);
+        Assert.EndsWith("</details>", example.Text, StringComparison.Ordinal);
+        Assert.Contains($"RequestId: `{requestId}`", example.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("private reasoning", example.Text, StringComparison.Ordinal);
         Assert.NotNull(builder.TryBuildRichMessage(requestId, maximum));
         Assert.Null(builder.TryBuildRichMessage(requestId, maximum + "🙂"));

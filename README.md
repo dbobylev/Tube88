@@ -100,7 +100,7 @@ _далее описание от ИИ..._
 - `Worker__RetryBaseDelayMs` (optional, default: `30000`)
 - `Worker__MaxModelUnavailableWaitMs` (optional, default: `259200000` = 3 days)
 - `TelegramFormatting__PythonBinaryPath` (optional, default: `python3`)
-- `TelegramFormatting__SummaryDeliveryMode` (optional, default `Legacy`). Set `Rich` to deliver a summary as one Rich Markdown message. Tube88 uses the existing MarkdownV2 chunks if the text exceeds the Rich Message limit or Telegram rejects its format. Recreate the bot container after changing the value.
+- `TelegramFormatting__SummaryDeliveryMode` (optional, default `Legacy`). Set `Rich` to deliver a summary as one Rich Markdown message that is collapsed by default. Tube88 uses the existing MarkdownV2 chunks if the text exceeds the Rich Message limit or Telegram rejects its format. Recreate the bot container after changing the value.
 - `TelegramFormatting__ScriptPath` (optional, default: `Tools/telegram_markdown_formatter.py`)
 - `TelegramFormatting__TimeoutSeconds` (optional, default: `30`)
 

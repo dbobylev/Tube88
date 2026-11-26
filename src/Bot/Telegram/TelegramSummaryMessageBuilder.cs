@@ -24,7 +24,7 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
 
     public TelegramOutgoingMessage? TryBuildRichMessage(Guid requestId, string summaryText)
     {
-        var markdown = $"# Саммари готово\n\nRequestId: `{requestId}`\n\n{NormalizeSummary(summaryText)}";
+        var markdown = $"<details><summary>Саммари готово · раскрыть</summary>\n\nRequestId: `{requestId}`\n\n{NormalizeSummary(summaryText)}\n\n</details>";
         return markdown.EnumerateRunes().Count() <= MaxRichMessageLength
             ? TelegramOutgoingMessage.RichMarkdown(markdown)
             : null;
