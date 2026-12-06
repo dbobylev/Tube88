@@ -83,7 +83,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
         var endpointUri = new Uri(baseUri, "/api/generate");
         var inputBytes = Encoding.UTF8.GetByteCount(subtitleText);
-        var tokenCountingAvailable = CanCountPromptTokens(options.Model);
+        var tokenizerPath = GetTokenizerPath(options);
+        var tokenCountingAvailable = tokenizerPath is not null;
         var budget = new PromptBudget(
             (int)maxPromptBytes, maxInputBytes, configuredInputBytes,
             tokenCountingAvailable ? CountTokensAsync : null);
@@ -165,12 +166,12 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
 
         async Task<int?> CountTokensAsync(string prompt, CancellationToken token)
         {
-            if (!tokenCountingAvailable)
+            if (!tokenCountingAvailable || tokenizerPath is null)
             {
                 return null;
             }
 
-            var count = await TryCountPromptTokensAsync(endpointUri, prompt, options, timeout, token);
+            var count = await TryCountPromptTokensAsync(endpointUri, prompt, options, tokenizerPath, timeout, token);
             tokenCountingAvailable = count is not null;
             return count;
         }
@@ -262,12 +263,10 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 stalledMergeRounds++;
                 if (stalledMergeRounds > 2)
                 {
-                    throw new AiSummaryProviderException(
-                        AiSummaryErrorCode.ProviderFailed,
-                        "Failed to compact partial summaries for final merge.");
+                    break;
                 }
 
-                current = await CondenseSummariesAsync(
+                var condensed = await CondenseSummariesAsync(
                     current,
                     endpointUri,
                     options,
@@ -278,6 +277,12 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     traceId,
                     mergeRound,
                     cancellationToken);
+                if (condensed.SequenceEqual(current))
+                {
+                    break;
+                }
+
+                current = condensed;
                 continue;
             }
 
@@ -314,7 +319,14 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
             current = merged;
         }
 
-        return current[0];
+        if (current.Count == 1)
+        {
+            return current[0];
+        }
+
+        throw new AiSummaryProviderException(
+            AiSummaryErrorCode.ProviderFailed,
+            "Failed to compact partial summaries for final merge.");
     }
 
     private async Task<List<string>> CondenseSummariesAsync(
@@ -329,13 +341,12 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         int mergeRound,
         CancellationToken cancellationToken)
     {
-        var targetBytes = Math.Max(4, budget.FallbackInputBytes / 2);
         var condensed = new List<string>(summaries.Count);
 
         for (var index = 0; index < summaries.Count; index++)
         {
             var parts = await PlanTextPartsAsync(
-                summaries[index], SummaryPromptBuilder.BuildCondensePrompt, budget, targetBytes, cancellationToken);
+                summaries[index], SummaryPromptBuilder.BuildCondensePrompt, budget, budget.FallbackInputBytes, cancellationToken);
             var condensedParts = new List<string>(parts.Count);
             foreach (var part in parts)
             {
@@ -356,7 +367,11 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                     part.PromptTokens));
             }
 
-            condensed.Add(string.Join("\n\n", condensedParts));
+            var condensedSummary = string.Join("\n\n", condensedParts);
+            var original = summaries[index];
+            condensed.Add(Encoding.UTF8.GetByteCount(condensedSummary) < Encoding.UTF8.GetByteCount(original)
+                ? condensedSummary
+                : original);
         }
 
         return condensed;
@@ -715,6 +730,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         Uri endpointUri,
         string prompt,
         OllamaOptions options,
+        string tokenizerPath,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
@@ -743,8 +759,6 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 return null;
             }
 
-            var tokenizerPath = options.QwenTokenizerPath
-                ?? Path.Combine(AppContext.BaseDirectory, "Tools", "qwen3.8-tokenizer.json");
             var scriptPath = Path.Combine(AppContext.BaseDirectory, "Tools", "count_tokens.py");
             var python = OperatingSystem.IsWindows() ? "python" : "python3";
             var result = await _processRunner!.RunAsync(
@@ -767,10 +781,33 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
         }
     }
 
-    private bool CanCountPromptTokens(string model) => _processRunner is not null
-        && (model.Equals("qwen3.8", StringComparison.OrdinalIgnoreCase)
-            || model.StartsWith("qwen3.8:", StringComparison.OrdinalIgnoreCase)
-            || model.StartsWith("qwen3.8-27b-", StringComparison.OrdinalIgnoreCase));
+    private string? GetTokenizerPath(OllamaOptions options)
+    {
+        if (_processRunner is null)
+        {
+            return null;
+        }
+
+        var model = options.Model.Split(':', 2)[0];
+        string tokenizerFile;
+        if (model.Equals("qwen4", StringComparison.OrdinalIgnoreCase)
+            || model.Equals("qwen4-35b-a3b", StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith("qwen4-35b-a3b-", StringComparison.OrdinalIgnoreCase))
+        {
+            tokenizerFile = "qwen4-tokenizer.json";
+        }
+        else if (model.Equals("qwen3.8", StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith("qwen3.8-27b-", StringComparison.OrdinalIgnoreCase))
+        {
+            tokenizerFile = "qwen3.8-tokenizer.json";
+        }
+        else
+        {
+            return null;
+        }
+
+        return options.QwenTokenizerPath ?? Path.Combine(AppContext.BaseDirectory, "Tools", tokenizerFile);
+    }
 
     // The local Qwen tokenizer has undercounted real prompts versus Ollama.
     private static long BufferedPromptTokens(int tokenCount) => tokenCount + (tokenCount + 9L) / 10 + 512;

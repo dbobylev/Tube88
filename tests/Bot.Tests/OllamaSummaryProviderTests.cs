@@ -179,9 +179,12 @@ public sealed class OllamaSummaryProviderTests
     }
 
     [Theory]
-    [InlineData(14_000, 1)]
-    [InlineData(48_000, 5)]
-    public async Task GenerateSummaryAsync_UsesOneGenerationOnlyWhenRenderedPromptFits(int promptTokens, int expectedGenerations)
+    [InlineData("qwen3.8-27b-iq2-s-text:32k", "qwen3.8-tokenizer.json", 49_152, 14_000, 1)]
+    [InlineData("qwen3.8-27b-iq2-s-text:32k", "qwen3.8-tokenizer.json", 49_152, 48_000, 5)]
+    [InlineData("qwen4-35b-a3b-ud-iq2-xs:64k", "qwen4-tokenizer.json", 65_536, 34_000, 1)]
+    [InlineData("qwen4-35b-a3b-ud-iq2-xs:64k", "qwen4-tokenizer.json", 65_536, 48_000, 5)]
+    public async Task GenerateSummaryAsync_UsesOneGenerationOnlyWhenRenderedPromptFits(
+        string model, string tokenizerFile, int contextTokens, int promptTokens, int expectedGenerations)
     {
         var transcript = new string('界', 36_000);
         var prompts = new List<string>();
@@ -214,8 +217,8 @@ public sealed class OllamaSummaryProviderTests
             }),
             new OllamaOptions
             {
-                Model = "qwen3.8-27b-iq2-s-text:32k",
-                ContextTokens = 49_152,
+                Model = model,
+                ContextTokens = contextTokens,
                 MaxOutputTokens = 16_384,
                 RetryCount = 0
             },
@@ -225,10 +228,46 @@ public sealed class OllamaSummaryProviderTests
 
         Assert.True(renderRequests >= 1);
         Assert.Equal("Qwen rendered prompt", tokenizer.Input);
+        Assert.Equal(tokenizerFile, tokenizer.TokenizerFile);
         Assert.Equal(expectedGenerations, prompts.Count);
         Assert.Equal(transcript.Length, prompts.Sum(prompt => prompt.Count(character => character == '界')));
         Assert.All(prompts, prompt => Assert.DoesNotContain("reasoning</think>", prompt, StringComparison.Ordinal));
         Assert.Equal("final summary", result.SummaryText);
+    }
+
+    [Fact]
+    public async Task GenerateSummaryAsync_StopsWhenCondensationProducesLongerSummaries()
+    {
+        var fragmentSummary = new string('s', 1_800);
+        var requests = 0;
+        var condenseRequests = 0;
+        var provider = CreateProvider(
+            new DelegateHttpMessageHandler(async (request, _) =>
+            {
+                using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+                requests++;
+                var prompt = document.RootElement.GetProperty("prompt").GetString()!;
+                var response = fragmentSummary;
+                if (prompt.StartsWith("Сожми резюме", StringComparison.Ordinal))
+                {
+                    condenseRequests++;
+                    Assert.Contains(fragmentSummary, prompt, StringComparison.Ordinal);
+                    response += " extra";
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new { response, done_reason = "stop" }))
+                };
+            }),
+            new OllamaOptions { MaxInputBytes = 3_000, RetryCount = 0 });
+
+        var exception = await Assert.ThrowsAsync<AiSummaryProviderException>(() =>
+            provider.GenerateSummaryAsync(new string('a', 4_800), "en", "trace-stalled", CancellationToken.None));
+
+        Assert.Contains("Failed to compact", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(2, condenseRequests);
+        Assert.Equal(4, requests);
     }
 
     [Fact]
@@ -425,6 +464,7 @@ public sealed class OllamaSummaryProviderTests
         public TestTokenizer(int count) : this(_ => count) { }
 
         public string? Input { get; private set; }
+        public string? TokenizerFile { get; private set; }
         public int Requests { get; private set; }
 
         public Task<ProcessExecutionResult> RunAsync(
@@ -435,6 +475,7 @@ public sealed class OllamaSummaryProviderTests
             string? standardInput = null)
         {
             Input = standardInput;
+            TokenizerFile = Path.GetFileName(arguments[^1]);
             Requests++;
             return Task.FromResult(new ProcessExecutionResult(0, count(standardInput!).ToString(), string.Empty, false));
         }

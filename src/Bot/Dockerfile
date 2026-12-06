@@ -24,5 +24,8 @@ COPY --from=build /app/publish .
 RUN python3 -m pip install --no-cache-dir --break-system-packages tokenizers==0.22.2 \
     && curl -fsSL --retry 3 "https://huggingface.co/Qwen/Qwen3.8-27B/resolve/37561816e66b5b9153b1b64c10968c18c1e6f4a0/tokenizer.json" \
        -o /app/Tools/qwen3.8-tokenizer.json \
-    && echo "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3  /app/Tools/qwen3.8-tokenizer.json" | sha256sum -c -
+    && echo "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3  /app/Tools/qwen3.8-tokenizer.json" | sha256sum -c - \
+    && curl -fsSL --retry 3 "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/c06f0c19d9411aba77f8d5948f69ae825c7161cb/tokenizer-compat/tokenizer.json" \
+       -o /app/Tools/qwen4-tokenizer.json \
+    && echo "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e  /app/Tools/qwen4-tokenizer.json" | sha256sum -c -
 ENTRYPOINT ["dotnet", "Bot.dll"]
