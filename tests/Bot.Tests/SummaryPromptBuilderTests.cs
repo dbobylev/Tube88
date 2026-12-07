@@ -21,4 +21,17 @@ public sealed class SummaryPromptBuilderTests
 
         Assert.Equal("transcript", ex.ParamName);
     }
+
+    [Fact]
+    public void LengthGuidance_AppliesOnlyToFinalSummaries()
+    {
+        const string lengthGuidance = "12–18 тысяч знаков";
+        const string transcript = "Subtitle text";
+        string[] partialSummaries = ["First summary", "Second summary"];
+
+        Assert.Contains(lengthGuidance, SummaryPromptBuilder.BuildChunkSummary(transcript, 1, 1), StringComparison.Ordinal);
+        Assert.DoesNotContain(lengthGuidance, SummaryPromptBuilder.BuildChunkSummary(transcript, 1, 2), StringComparison.Ordinal);
+        Assert.Contains(lengthGuidance, SummaryPromptBuilder.BuildMergePrompt(partialSummaries), StringComparison.Ordinal);
+        Assert.DoesNotContain(lengthGuidance, SummaryPromptBuilder.BuildMergePrompt(partialSummaries, isFinalMerge: false), StringComparison.Ordinal);
+    }
 }

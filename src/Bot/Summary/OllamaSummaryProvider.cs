@@ -300,7 +300,7 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 var mergeInput = SummaryPromptBuilder.BuildMergeInput(batch.Summaries);
                 var mergedSummary = await GenerateWithRetriesAsync(
                     endpointUri,
-                    SummaryPromptBuilder.BuildMergePrompt(batch.Summaries),
+                    SummaryPromptBuilder.BuildMergePrompt(batch.Summaries, isFinalMerge: batches.Count == 1),
                     options,
                     timeout,
                     retryCount,
@@ -614,7 +614,8 @@ public sealed class OllamaSummaryProvider : IAiSummaryProvider
                 return new MergeBatch(batch, false);
             }
 
-            var tokenCount = await budget.CountTokens(SummaryPromptBuilder.BuildMergePrompt(batch), cancellationToken);
+            var prompt = SummaryPromptBuilder.BuildMergePrompt(batch, isFinalMerge: batch.Count == summaries.Count);
+            var tokenCount = await budget.CountTokens(prompt, cancellationToken);
             return new MergeBatch(batch, tokenCount is int count && BufferedPromptTokens(count) <= budget.MaxPromptBytes, tokenCount);
         }
     }

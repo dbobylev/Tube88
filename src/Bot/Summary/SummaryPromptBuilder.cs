@@ -2,7 +2,10 @@ namespace Bot.Summary;
 
 public static class SummaryPromptBuilder
 {
-    public const string PromptVersion = "v2";
+    public const string PromptVersion = "v3";
+
+    private const string FinalSummaryLengthGuidance =
+        "Ориентир для длинного видео — 12–18 тысяч знаков. Если текст выходит длиннее, сначала убери второстепенные примеры и повторяющиеся формулировки.";
 
     public static string Build(string transcript)
     {
@@ -15,8 +18,9 @@ public static class SummaryPromptBuilder
             $"""
              Ты делаешь резюме длинных видеотранскриптов.
              Всегда отвечай на русском языке, даже если исходный транскрипт на другом языке.
-             Пиши подробно, по фактам и не добавляй сведения, которых нет в транскрипте.
-             Пользователь должен полностью понять основной смысл интервью или разговора.
+             Составь фактологичный пересказ по основным темам. Сохрани ключевые тезисы, аргументы, выводы, важные имена и числа.
+             Объединяй повторы и оставляй примеры, которые помогают понять аргумент. Не добавляй сведения, которых нет в транскрипте.
+             {FinalSummaryLengthGuidance}
              
              Транскрипт:
              {transcript}
@@ -64,7 +68,7 @@ public static class SummaryPromptBuilder
              """;
     }
 
-    public static string BuildMergePrompt(IReadOnlyList<string> partialSummaries)
+    public static string BuildMergePrompt(IReadOnlyList<string> partialSummaries, bool isFinalMerge = true)
     {
         if (partialSummaries is null)
         {
@@ -77,12 +81,13 @@ public static class SummaryPromptBuilder
         }
 
         var mergeInput = BuildMergeInput(partialSummaries);
+        var lengthGuidance = isFinalMerge ? $"\n{FinalSummaryLengthGuidance}" : string.Empty;
         return
             $"""
              Ты объединяешь несколько частичных резюме одного длинного видео в одно итоговое резюме.
              Всегда отвечай на русском языке.
-             Удали повторы, сохрани ключевые факты, хронологию, причинно-следственные связи, имена, названия и числа.
-             Не упоминай, что текст был собран из частей, и не добавляй сведения вне исходных резюме.
+             Удали повторы, сохрани ключевые факты, аргументы, выводы, хронологию, причинно-следственные связи, имена, названия и числа.
+             Не упоминай, что текст был собран из частей, и не добавляй сведения вне исходных резюме.{lengthGuidance}
              
              Частичные резюме:
              {mergeInput}
