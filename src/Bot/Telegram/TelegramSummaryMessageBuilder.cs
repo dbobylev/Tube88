@@ -7,7 +7,7 @@ namespace Bot.Telegram;
 public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuilder
 {
     private const int MaxMessageLength = 3500;
-    private const int MaxRichMessageLength = 32_768;
+    private const int MaxRichMessageBytes = 32_768;
     private const string EmptySummary = "Саммари пустое.";
     private const string MarkdownV2SpecialCharacters = "\\_*[]()`~>#+-=|{}.!";
     private const string RichTitleSpecialCharacters = MarkdownV2SpecialCharacters + "<&";
@@ -23,18 +23,35 @@ public sealed class TelegramSummaryMessageBuilder : ITelegramSummaryMessageBuild
         _ollamaOptions = ollamaOptions;
     }
 
-    public TelegramOutgoingMessage? TryBuildRichMessage(
+    public IReadOnlyList<TelegramRichSummaryPart> BuildRichMessages(
         string videoTitle, string videoUrl, string? channelTitle, string summaryText)
     {
         var title = EscapeRichMarkdown(TelegramVideoTitle.FormatLine(videoTitle));
         var channelLine = string.IsNullOrWhiteSpace(channelTitle)
             ? string.Empty
             : $"**Канал**: {EscapeRichMarkdown(TelegramVideoTitle.FormatLine(channelTitle))}  \n";
-        var markdown = $"<details><summary>{title}</summary>\n\n" +
-            $"{channelLine}**Ссылка**: <{videoUrl}>\n\n{NormalizeSummary(summaryText)}\n\n</details>";
-        return markdown.EnumerateRunes().Count() <= MaxRichMessageLength
-            ? TelegramOutgoingMessage.RichMarkdown(markdown)
-            : null;
+        var metadata = $"{channelLine}**Ссылка**: <{videoUrl}>\n\n";
+        var summary = NormalizeSummary(summaryText);
+        var single = BuildPart(summary, 1, 1);
+        if (Encoding.UTF8.GetByteCount(single.Message.Text) <= MaxRichMessageBytes)
+        {
+            return [single];
+        }
+
+        var parts = RichMarkdownSplitter.Split(summary, GetBodyLimit);
+        return parts.Select((part, index) => BuildPart(part, index + 1, parts.Count)).ToArray();
+
+        int GetBodyLimit(int partNumber, int partCount)
+            => MaxRichMessageBytes - Encoding.UTF8.GetByteCount(BuildMarkdown(string.Empty, partNumber, partCount));
+
+        TelegramRichSummaryPart BuildPart(string body, int partNumber, int partCount)
+            => new(TelegramOutgoingMessage.RichMarkdown(BuildMarkdown(body, partNumber, partCount)), body);
+
+        string BuildMarkdown(string body, int partNumber, int partCount)
+        {
+            var number = partCount > 1 ? FormattableString.Invariant($" · {partNumber}/{partCount}") : string.Empty;
+            return $"<details><summary>{title}{number}</summary>\n\n{metadata}{body}\n\n</details>";
+        }
     }
 
     public async Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(

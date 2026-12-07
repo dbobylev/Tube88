@@ -281,40 +281,56 @@ public class SummaryWorker : BackgroundService
         try
         {
             var preferredMode = _telegramFormattingOptions.Value.SummaryDeliveryMode;
-            var actualMode = SummaryDeliveryMode.Legacy;
+            var actualFormat = nameof(SummaryDeliveryMode.Legacy);
             var messageCount = 0;
             string? fallbackReason = null;
             var videoUrl = YoutubeUrlParser.BuildWatchUrl(request.VideoId);
             var videoTitle = request.VideoTitle ?? videoUrl;
-            if (preferredMode == SummaryDeliveryMode.Rich)
+            var richParts = preferredMode == SummaryDeliveryMode.Rich
+                ? _telegramMessageBuilder.BuildRichMessages(videoTitle, videoUrl, request.ChannelTitle, content.SummaryText)
+                : [];
+
+            if (richParts.Count > 0)
             {
-                var richMessage = _telegramMessageBuilder.TryBuildRichMessage(
-                    videoTitle, videoUrl, request.ChannelTitle, content.SummaryText);
-                if (richMessage is null)
+                await LogDeliveryStartAsync(richParts.Count, SummaryDeliveryMode.Rich);
+                try
                 {
-                    fallbackReason = "rich_text_too_long";
+                    foreach (var part in richParts)
+                    {
+                        await _telegramNotifier.SendMessageAsync(request.TelegramChatId, part.Message, cancellationToken);
+                        messageCount++;
+                    }
+
+                    actualFormat = nameof(SummaryDeliveryMode.Rich);
                 }
-                else
+                catch (ApiRequestException ex) when (IsRichFormatRejection(ex))
                 {
-                    try
-                    {
-                        await SendAsync([richMessage], SummaryDeliveryMode.Rich);
-                        actualMode = SummaryDeliveryMode.Rich;
-                        messageCount = 1;
-                    }
-                    catch (ApiRequestException ex) when (IsRichFormatRejection(ex))
-                    {
-                        fallbackReason = ex.ErrorCode == 404 ? "rich_method_unavailable" : "rich_format_rejected";
-                    }
+                    fallbackReason = ex.ErrorCode == 404 ? "rich_method_unavailable" : "rich_format_rejected";
                 }
             }
-
-            if (actualMode == SummaryDeliveryMode.Legacy)
+            else if (preferredMode == SummaryDeliveryMode.Rich)
             {
+                fallbackReason = "rich_text_too_long";
+            }
+
+            if (richParts.Count == 0 || messageCount < richParts.Count)
+            {
+                var remainingSummary = messageCount == 0
+                    ? content.SummaryText
+                    : string.Concat(richParts.Skip(messageCount).Select(part => part.Markdown));
+                if (messageCount > 0)
+                {
+                    actualFormat = "Rich+Legacy";
+                }
+
                 var messages = await _telegramMessageBuilder.BuildMessagesAsync(
-                    videoTitle, videoUrl, request.ChannelTitle, content.SummaryText, cancellationToken);
-                await SendAsync(messages, actualMode);
-                messageCount = messages.Count;
+                    videoTitle, videoUrl, request.ChannelTitle, remainingSummary, cancellationToken);
+                await LogDeliveryStartAsync(messages.Count, SummaryDeliveryMode.Legacy);
+                foreach (var message in messages)
+                {
+                    await _telegramNotifier.SendMessageAsync(request.TelegramChatId, message, cancellationToken);
+                    messageCount++;
+                }
             }
 
             requestMessageIds = await _requestRepository.MarkCompletedAsync(
@@ -334,7 +350,7 @@ public class SummaryWorker : BackgroundService
                     request.TelegramChatId,
                     messageCount,
                     preferredFormat = preferredMode.ToString(),
-                    actualFormat = actualMode.ToString(),
+                    actualFormat,
                     fallbackReason
                 },
                 cancellationToken: cancellationToken);
@@ -353,9 +369,9 @@ public class SummaryWorker : BackgroundService
                 },
                 cancellationToken: cancellationToken);
 
-            async Task SendAsync(IReadOnlyList<TelegramOutgoingMessage> messages, SummaryDeliveryMode mode)
+            Task LogDeliveryStartAsync(int partCount, SummaryDeliveryMode mode)
             {
-                await _traceLogger.InfoAsync(
+                return _traceLogger.InfoAsync(
                     component: Component,
                     message: "delivery_started",
                     traceId: request.TraceId,
@@ -364,17 +380,12 @@ public class SummaryWorker : BackgroundService
                     {
                         request.VideoId,
                         request.TelegramChatId,
-                        messageCount = messages.Count,
+                        messageCount = partCount,
                         preferredFormat = preferredMode.ToString(),
                         attemptedFormat = mode.ToString(),
                         fallbackReason
                     },
                     cancellationToken: cancellationToken);
-
-                foreach (var message in messages)
-                {
-                    await _telegramNotifier.SendMessageAsync(request.TelegramChatId, message, cancellationToken);
-                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

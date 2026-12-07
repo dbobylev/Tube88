@@ -22,8 +22,11 @@ public sealed class SummaryWorkerTests
     [InlineData(true, 429, "Failed", 0)]
     [InlineData(true, -1, "Failed", 0)]
     [InlineData(false, -2, "Failed", 1)]
+    [InlineData(true, 0, "Completed", 0, true)]
+    [InlineData(true, 400, "Completed", 2, true)]
+    [InlineData(true, -1, "Failed", 0, true)]
     public async Task Worker_FallsBackOnlyForDefinitiveRichRejection(
-        bool canBuildRich, int errorCode, string status, int expectedLegacyMessages)
+        bool canBuildRich, int errorCode, string status, int expectedLegacyMessages, bool multipart = false)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -44,13 +47,17 @@ public sealed class SummaryWorkerTests
             404 => new ApiRequestException("Not Found", errorCode),
             _ => new ApiRequestException("Too Many Requests", errorCode)
         };
-        var notifier = new TestNotifier(richException: error) { FailSecondLegacyPart = errorCode == -2 };
-        var builder = new TestMessageBuilder { CanBuildRich = canBuildRich, LegacyPartCount = 2 };
+        var notifier = new TestNotifier(richException: error)
+        {
+            FailSecondLegacyPart = errorCode == -2,
+            RichPartToReject = multipart ? 2 : 1
+        };
+        var builder = new TestMessageBuilder { CanBuildRich = canBuildRich, LegacyPartCount = 2, SplitRich = multipart };
         var workerOptions = CreateWorkerOptions();
         workerOptions.MaxRetryCount = 0;
         using var worker = new SummaryWorker(repository,
             new TestSubtitleProvider(new SubtitleResult("subtitle", "en", "auto", "<xml/>")),
-            new TestAiSummaryProvider(new SummaryResult("summary", "llama3", "ollama", "v1")),
+            new TestAiSummaryProvider(new SummaryResult(multipart ? "first\n\nsecond" : "summary", "llama3", "ollama", "v1")),
             notifier, builder, new TestTraceLogger(), clock, Options.Create(workerOptions),
             Options.Create(new TelegramFormattingOptions { SummaryDeliveryMode = SummaryDeliveryMode.Rich }));
 
@@ -68,9 +75,13 @@ public sealed class SummaryWorkerTests
             await worker.StopAsync(CancellationToken.None);
         }
 
-        Assert.Equal(canBuildRich ? 1 : 0, notifier.Attempts.Count(message => message.IsRich));
+        Assert.Equal(canBuildRich ? multipart ? 2 : 1 : 0, notifier.Attempts.Count(message => message.IsRich));
         Assert.Equal(expectedLegacyMessages, notifier.Messages.Count(entry => entry.Message.ParseMode == ParseMode.MarkdownV2));
         Assert.Equal(expectedLegacyMessages == 0 ? 0 : 1, builder.Calls.Count);
+        if (multipart && expectedLegacyMessages > 0)
+        {
+            Assert.Equal("second", Assert.Single(builder.Calls).SummaryText);
+        }
         Assert.All(notifier.Attempts.Where(message => message.IsRich || message.ParseMode == ParseMode.MarkdownV2),
             message =>
             {
@@ -81,7 +92,8 @@ public sealed class SummaryWorkerTests
         if (status == "Completed")
         {
             Assert.Equal([(2001L, 23), (2001L, 25)], notifier.Deleted);
-            Assert.Equal(Math.Max(1, expectedLegacyMessages), notifier.MessageCountAtCleanup);
+            var richCount = multipart ? (errorCode == 0 ? 2 : 1) : (expectedLegacyMessages == 0 ? 1 : 0);
+            Assert.Equal(richCount + expectedLegacyMessages, notifier.MessageCountAtCleanup);
         }
         else
         {
@@ -779,11 +791,22 @@ public sealed class SummaryWorkerTests
 
         public List<MessageBuildCall> Calls { get; } = [];
         public bool CanBuildRich { get; init; }
+        public bool SplitRich { get; init; }
         public int LegacyPartCount { get; init; } = 1;
 
-        public TelegramOutgoingMessage? TryBuildRichMessage(
+        public IReadOnlyList<TelegramRichSummaryPart> BuildRichMessages(
             string videoTitle, string videoUrl, string? channelTitle, string summaryText)
-            => CanBuildRich ? TelegramOutgoingMessage.RichMarkdown($"{videoTitle}\n{channelTitle}\n{videoUrl}\n\n{summaryText}") : null;
+        {
+            if (!CanBuildRich)
+            {
+                return [];
+            }
+
+            var paragraphs = SplitRich ? summaryText.Split("\n\n") : [summaryText];
+            return paragraphs.Select(paragraph => new TelegramRichSummaryPart(
+                TelegramOutgoingMessage.RichMarkdown($"{videoTitle}\n{channelTitle}\n{videoUrl}\n\n{paragraph}"),
+                paragraph)).ToArray();
+        }
 
         public Task<IReadOnlyList<TelegramOutgoingMessage>> BuildMessagesAsync(
             string videoTitle,
@@ -820,13 +843,15 @@ public sealed class SummaryWorkerTests
         public List<(long ChatId, TelegramOutgoingMessage Message)> Messages { get; } = [];
         public List<(long ChatId, int MessageId)> Deleted { get; } = [];
         public bool FailSecondLegacyPart { get; init; }
+        public int RichPartToReject { get; init; } = 1;
         public int MessageCountAtCleanup { get; private set; }
         public TaskCompletionSource CleanupFinished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<int> SendMessageAsync(long chatId, TelegramOutgoingMessage message, CancellationToken cancellationToken)
         {
             Attempts.Add(message);
-            if (message.IsRich && _richException is not null)
+            if (message.IsRich && _richException is not null
+                && Attempts.Count(attempt => attempt.IsRich) == RichPartToReject)
             {
                 return Task.FromException<int>(_richException);
             }
